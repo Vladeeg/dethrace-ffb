@@ -76,8 +76,8 @@ Add these keys to the **same** `[Wheel]` section to opt in:
 
 ```ini
 FFBEnabled = 1
-FFBGain = 10
-FFBDriveGain = 100
+FFBGainPercent = 10
+FFBInterpolationHz = 25
 FFBMeter = 1
 InvertFFB = 0
 ```
@@ -85,32 +85,36 @@ InvertFFB = 0
 FFB uses the configured `SteeringDevice`, not the pedal devices. SDL2 must expose
 `SDL_HAPTIC_CONSTANT` for that device; the console prints `Wheel FFB ready` on
 success or a warning on failure. Steering and pedals still work without FFB.
-`FFBDriveGain` (**Drive gain**, 10–200%, default 100%) multiplies the road
-signal before it is limited to full scale. The road signal is linear, without
-a separate software smoother. The experimental `FFBLinear` response toggle
-is obsolete and ignored. Damping and soft lock still use the motion of the
-physical wheel.
+**FFB gain** (`FFBGainPercent`, 0–200% in steps of 1%, default 10%) multiplies
+road torque before it is limited to full scale. The response is linear; there
+is no separate output gain or adjustable output cap. More gain brings on
+clipping earlier. The bounded damper and soft lock retain their own strengths;
+0% mutes all force. Start low, especially with direct-drive wheels.
 
-The road signal is calculated at the physics rate: normally 25 Hz (40 ms).
-The SDL2 output can update more often for the damper and soft lock, but that
-does not create new tyre-force samples. The game's optional `PhysicsPerFrame`
-setting can increase the calculation rate when frame time is below 40 ms; it
-changes the simulation timestep, not just FFB.
+If `FFBGainPercent` is absent, old settings migrate by multiplying
+`FFBDriveGain` by `FFBGain` and dividing by 100. For example, 15% drive with
+100% output becomes 15%. This preserves the road gain in the linear range,
+not the old output cap or its attenuation of the damper. The menu saves only
+`FFBGainPercent`. The old `FFBLinear` toggle is ignored.
 
-`FFBMeter` (default `1`) displays a compact **FFB** bar near the bottom of the
-screen during live driving. The percentage is the magnitude of the actual
-SDL2 command, not measured N·m. **CLIP** indicates recent hard clipping before
-the output gain, even if the displayed command is well below 100%. It does not
-indicate clipping inside the wheel driver. Turn it off
-via **FFB meter** in Wheel Settings or set `FFBMeter = 0`.
+**FFB interpolation** (`FFBInterpolationHz`) is selectable at 25, 50, 75 or
+100 Hz. The default 25 Hz passes the road samples through without interpolation
+and retains the original device update cadence. The higher settings use an
+SDL2 timer independent of render FPS to ramp linearly toward each new road
+sample over one physics step (normally 40 ms). This reduces force steps at the
+cost of some response lag; it does not change the game physics or generate new
+tyre-force samples. Damping and soft lock are not interpolated and still use
+live steering samples. These are nominal timer rates, not guaranteed rates
+for USB transfers or the wheelbase motor.
 
-`FFBGain` (0–100, default 10) scales the bounded road signal and its damper
-before mixing in soft lock. At 100% it preserves that signal, rather than
-boosting it. Raising Drive gain brings on clipping earlier; raising output
-FFB gain does not move that threshold. The driver or wheel base may apply
-its own limits.
-Use `FFBGain = 0` to check for `Wheel FFB ready` without playing any force.
-Start low, especially with direct-drive wheels. FFB estimates steering-column
+`FFBMeter` (default `1`) displays an **F** bar above A/P/O during live driving.
+The fill shows the magnitude of the SDL2 command, not measured N·m. A change
+in colour indicates recent game-side clipping before the output gain, even
+when the bar is not full. It does not indicate clipping inside the wheel
+driver. Turn it off via **FFB meter** in Wheel Settings or set `FFBMeter = 0`.
+Use `FFBGainPercent = 0` to check for `Wheel FFB ready` without playing any force.
+
+FFB estimates steering-column
 moment from front tyre forces, combining pneumatic and mechanical trail, caster
 jacking, a scrub moment and a bounded steering damper. It retains yaw-response
 cues inspired by [MAIRA Refactored](https://github.com/mherbold/MarvinsAIRARefactored/blob/7546caa955b1d16613f00a14bc43d0c9b53ae1ce/MarvinsAIRARefactored/Components/SteeringEffects.cs).
@@ -125,16 +129,18 @@ lightens the wheel without an abrupt drop in pneumatic trail. The old `FFBSmooth
 Optional `FFBTelemetry = 1` writes `wheel-ffb.csv` in the preferences directory.
 It records steering angle, estimated front and rear slip, yaw rate, front lateral
 forces, steering-axis component estimates, and the normalized torque before
-FFB gain or inversion. `pre_limit_torque` records the road signal before
-Drive gain and limiting; it can exceed 1.
-`drive_gain` and `ffb_response` are recorded in both logs. The damper is computed
+inversion. `pre_limit_torque` records the road signal before FFB gain and
+limiting; it can exceed 1. The limited torque is after FFB gain.
+`drive_gain` (the single FFB gain) and `ffb_response` are recorded in both logs. The damper is computed
 later from physical wheel speed; the log records its scale, not the motor output.
 The log also records `steering_raw` (SDL2, or `32768` if unavailable),
 `steering_center` (saved calibration), `steering_input` (−65535 to 65535),
 `steering_axis_active` and `steering_damage`. These distinguish an input offset
 from the game temporarily overriding steering. SDL2 also writes `wheel-ffb-output.csv`
-when the haptic device is active. It records the bounded road signal, damping,
-soft lock, and the signed constant-force command (`command_level`, ±32767),
+when the haptic device is active. It records the bounded road target
+(`model_torque`), the output of the interpolator (`road_torque`), its nominal
+`interpolation_hz`, damping, soft lock and signed constant-force command
+(`command_level`, ±32767),
 with events for effect updates, restarts, and stops. Join the two logs by
 `game_ticks_ms`. The SDL2 log records commands, not physical motor torque.
 Each file is replaced on the first sample of a new run; read or copy them after
@@ -165,9 +171,9 @@ and stops under the same conditions as road FFB.
 
 - `SoftLockGain` sets the stop's peak command independently of road feel.
   It is capped at 15% of the SDL2 command range (about 4915 out of 32767),
-  not 15% of `FFBGain` or a measurement at the motor. Road torque fades out
+  not 15% of `FFBGainPercent` or a measurement at the motor. Road torque fades out
   across the overtravel, so the commands are not simply added at full strength.
-  `FFBGain = 0` still mutes both.
+  `FFBGainPercent = 0` still mutes both.
 - `SoftLockWallDegrees` (1–90, default 25) is the overtravel over which the
   resistance ramps in. A larger number gives a more gradual stop.
 - The stop **only resists motion farther past an edge**. It does not hold a

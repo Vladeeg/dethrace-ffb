@@ -9,6 +9,12 @@
     X(Quit, void, (void))                                                               \
     X(Delay, void, (Uint32))                                                            \
     X(GetTicks, Uint32, (void))                                                         \
+    X(AddTimer, SDL_TimerID, (Uint32, SDL_TimerCallback, void*))                         \
+    X(RemoveTimer, SDL_bool, (SDL_TimerID))                                              \
+    X(CreateMutex, SDL_mutex*, (void))                                                 \
+    X(DestroyMutex, void, (SDL_mutex*))                                                \
+    X(LockMutex, int, (SDL_mutex*))                                                    \
+    X(UnlockMutex, int, (SDL_mutex*))                                                  \
     X(GetError, const char*, (void))                                                    \
     X(PollEvent, int, (SDL_Event*))                                                     \
     X(NumJoysticks, int, (void))                                                        \

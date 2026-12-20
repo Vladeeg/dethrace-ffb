@@ -67,7 +67,19 @@ typedef struct tWheel_column_moments {
 void Wheel_AddColumnContact(tWheel_column_moments* moments, float fx, float fy, float fz,
     float grip, float slip, float steer_sine, int right_wheel);
 float Wheel_ColumnSignal(const tWheel_column_moments* moments, float reference_load, float speed);
-float Wheel_LimitRoadTorque(float torque, int drive_gain_percent, int* clipped);
+float Wheel_LimitRoadTorque(float torque, int gain_percent, int* clipped);
+
+enum { kWheelFFBBaseHz = 25, kWheelFFBMaxHz = 100 };
+typedef struct tWheel_ffb_ramp {
+    float from;
+    float target;
+    unsigned int start_ms;
+    unsigned int duration_ms;
+} tWheel_ffb_ramp;
+
+float Wheel_FFBRampValue(const tWheel_ffb_ramp* ramp, unsigned int now);
+void Wheel_FFBRampTo(tWheel_ffb_ramp* ramp, float target, unsigned int now, unsigned int duration_ms);
+unsigned int Wheel_FFBIntervalMs(unsigned int hz, unsigned int* fraction);
 float Wheel_ColumnDampingScale(float front_load, float reference_load, float speed);
 float Wheel_ColumnDamping(float wheel_speed, float scale);
 // Steering and yaw response use left-positive road-wheel tangents; output is right-positive.

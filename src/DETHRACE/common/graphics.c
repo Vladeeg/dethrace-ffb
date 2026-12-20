@@ -13,7 +13,6 @@
 #include "globvrbm.h"
 #include "globvrpb.h"
 #include "grafdata.h"
-#include "harness/config.h"
 #include "harness/hooks.h"
 #include "harness/os.h"
 #include "harness/trace.h"
@@ -1891,46 +1890,6 @@ int ConditionallyFillWithSky(br_pixelmap* pPixelmap) {
     return 1;
 }
 
-static void DrawWheelFFBMeter(void) {
-    tDR_font* font = &gFonts[kFont_NEWHITE];
-    int scale = gBack_screen->width >= 640 ? 2 : 1;
-    int width = 112 * scale;
-    int height = font->height + 9 * scale;
-    int x = (gBack_screen->width - width) / 2;
-    int y = gBack_screen->height - height - 3 * scale;
-    int level;
-    int clipped;
-    int fill;
-    int percent;
-    int bar_width = width - 4 * scale;
-    int track = 132;
-    int colour;
-    char text[24];
-
-    if (!harness_game_config.wheel_ffb_meter || !gProgram_state.racing || gAction_replay_mode || gMap_mode
-        || font->images == NULL || gHarness_platform.GetWheelFFBStatus == NULL
-        || !gHarness_platform.GetWheelFFBStatus(&level, &clipped)) {
-        return;
-    }
-    level = abs(level);
-    fill = (level * bar_width + 16383) / 32767;
-    percent = (level * 100 + 16383) / 32767;
-    colour = clipped ? 4 : 52;
-#ifdef DETHRACE_3DFX_PATCH
-    if (gBack_screen->type == BR_PMT_RGB_565) {
-        track = PaletteEntry16Bit(gRender_palette, track);
-        colour = PaletteEntry16Bit(gRender_palette, colour);
-    }
-#endif
-    BrPixelmapRectangleFill(gBack_screen, x, y, width, height, 0);
-    BrPixelmapRectangleFill(gBack_screen, x + 2 * scale, y + height - 5 * scale, bar_width, 3 * scale, track);
-    if (fill > 0) {
-        BrPixelmapRectangleFill(gBack_screen, x + 2 * scale, y + height - 5 * scale, fill, 3 * scale, colour);
-    }
-    snprintf(text, sizeof(text), "FFB %d%%%s", percent, clipped ? "  CLIP" : "");
-    TransDRPixelmapText(gBack_screen, x + 2 * scale, y + scale, font, text, x + width - scale);
-}
-
 // IDA: void __usercall RenderAFrame(int pDepth_mask_on@<EAX>)
 // FUNCTION: CARM95 0x004b59ce
 void RenderAFrame(int pDepth_mask_on) {
@@ -2353,7 +2312,6 @@ void RenderAFrame(int pDepth_mask_on) {
     }
     gRender_screen->pixels = old_pixels;
     if (!gPalette_fade_time || GetRaceTime() > gPalette_fade_time + 500) {
-        DrawWheelFFBMeter();
         PDScreenBufferSwap(0);
     }
     if (gAction_replay_mode) {

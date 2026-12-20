@@ -1,4 +1,5 @@
 #include "harness/wheel.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,12 +91,36 @@ int main(void) {
     Check((int)(Wheel_LimitRoadTorque(0.4f, 150, NULL) * 1000.f), 600, 1, "road torque scales linearly below saturation");
     {
         int clipped;
-        Check((int)(Wheel_LimitRoadTorque(-0.6f, 200, &clipped) * 1000.f), -1000, 0, "clips only after drive gain");
-        Check(clipped, 1, 0, "notify the meter before output attenuation");
+        Check((int)(Wheel_LimitRoadTorque(-0.6f, 200, &clipped) * 1000.f), -1000, 0, "clips only after FFB gain");
+        Check(clipped, 1, 0, "report hard clipping to the meter");
         Check((int)(Wheel_LimitRoadTorque(0.5f, 200, &clipped) * 1000.f), 1000, 0, "reaches limit exactly");
         Check(clipped, 0, 0, "exact full-scale value was not clipped");
-        Check((int)(Wheel_LimitRoadTorque(2.f, 15, &clipped) * 1000.f), 300, 1, "low drive gain preserves peaks from the tyre model");
-        Check(clipped, 0, 0, "no clip after attenuation");
+        Check((int)(Wheel_LimitRoadTorque(2.f, 15, &clipped) * 1000.f), 300, 1, "low FFB gain preserves peaks from the tyre model");
+        Check(clipped, 0, 0, "no clip at low gain");
+        Check((int)Wheel_LimitRoadTorque(2.f, 0, &clipped), 0, 0, "zero gain mutes road torque");
+        Check(clipped, 0, 0, "no clip when muted");
+    }
+    {
+        tWheel_ffb_ramp ramp = { 0 };
+        unsigned int start = UINT_MAX - 15;
+        Wheel_FFBRampTo(&ramp, -0.5f, start, 0);
+        Check((int)(Wheel_FFBRampValue(&ramp, start) * 1000.f), -500, 0, "direct output is immediate");
+        Wheel_FFBRampTo(&ramp, 0.5f, start, 40);
+        Check((int)(Wheel_FFBRampValue(&ramp, start + 10) * 1000.f), -250, 0, "first 100 Hz sample");
+        Check((int)(Wheel_FFBRampValue(&ramp, start + 20) * 1000.f), 0, 0, "linear midpoint across clock wrap");
+        Check((int)(Wheel_FFBRampValue(&ramp, start + 30) * 1000.f), 250, 0, "third 100 Hz sample");
+        Check((int)(Wheel_FFBRampValue(&ramp, start + 100) * 1000.f), 500, 0, "hold endpoint, never extrapolate");
+        Wheel_FFBRampTo(&ramp, -1.f, start + 30, 40);
+        Check((int)(Wheel_FFBRampValue(&ramp, start + 30) * 1000.f), 250, 0, "early target replacement is continuous");
+        Check((int)(Wheel_FFBRampValue(&ramp, start + 70) * 1000.f), -1000, 0, "reach new endpoint");
+    }
+    for (unsigned int rate = kWheelFFBBaseHz; rate <= kWheelFFBMaxHz; rate += kWheelFFBBaseHz) {
+        unsigned int fraction = 0;
+        unsigned int elapsed = 0;
+        for (unsigned int tick = 0; tick < rate; ++tick) {
+            elapsed += Wheel_FFBIntervalMs(rate, &fraction);
+            Check(elapsed, (tick + 1) * 1000 / rate, 0, "FFB deadlines do not drift from nominal rate");
+        }
     }
 
     {
@@ -110,7 +135,7 @@ int main(void) {
     {
         tWheel_column_moments column = { 800.f, 0.f, 0.f, 0.f };
         tWheel_column_moments sliding = { 0 };
-        Check((int)(Wheel_ColumnSignal(&column, 5000.f, 15.f) * 1000.f), 2000, 1, "retain overloaded torque until drive gain and limiting");
+        Check((int)(Wheel_ColumnSignal(&column, 5000.f, 15.f) * 1000.f), 2000, 1, "retain overloaded torque until FFB gain and limiting");
         Wheel_AddColumnContact(&sliding, 0.f, -1000.f, 3000.f, 1800.f, 0.226893f, 0.f, 0);
         Check((int)sliding.sat, 10, 1, "smooth grip spreads pneumatic trail loss over wider slip");
     }

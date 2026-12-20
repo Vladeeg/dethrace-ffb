@@ -64,6 +64,12 @@ static int Harness_ProcessIniFile(void);
 static void LoadWheelMenuSettings(void);
 static void ValidateWheelAxes(void);
 
+static struct {
+    int gain;
+    int legacy_drive;
+    int legacy_output;
+} wheel_ini_ffb;
+
 static const char* const wheel_control_names[eWheel_control_count] = { "Steering", "Throttle", "Brake", "Handbrake", "Clutch" };
 
 const tWheel_button_action gWheel_button_actions[kWheelButtonCount] = {
@@ -330,8 +336,10 @@ int Harness_Init(int* argc, char* argv[]) {
     harness_game_config.sound_options = 0;
     harness_game_config.wheel_rotation_degrees = 900;
     harness_game_config.wheel_lock_degrees = 540;
-    harness_game_config.wheel_ffb_gain = 10;
-    harness_game_config.wheel_ffb_drive_gain = 100;
+    wheel_ini_ffb.gain = -1;
+    wheel_ini_ffb.legacy_drive = 100;
+    wheel_ini_ffb.legacy_output = 10;
+    harness_game_config.wheel_ffb_interpolation_hz = kWheelFFBBaseHz;
     harness_game_config.wheel_ffb_meter = 1;
     harness_game_config.wheel_soft_lock_gain = 12;
     harness_game_config.wheel_soft_lock_wall_degrees = 25;
@@ -355,6 +363,9 @@ int Harness_Init(int* argc, char* argv[]) {
     Harness_ProcessIniFile();
     wheel_enabled_in_ini = harness_game_config.wheel_enabled;
     LoadWheelMenuSettings();
+    // Preserve the old effective linear gain without retaining a separate output cap.
+    harness_game_config.wheel_ffb_gain = wheel_ini_ffb.gain >= 0 ? wheel_ini_ffb.gain
+        : (wheel_ini_ffb.legacy_drive * wheel_ini_ffb.legacy_output + 50) / 100;
     ValidateWheelAxes();
     if (!harness_game_config.traction_control) {
         LOG_INFO("Traction control disabled for the player's car in single-player");
@@ -528,11 +539,29 @@ static int ParseWheelInt(const char* value, int min, int max, int fallback) {
     return end != value && *end == '\0' && number >= min && number <= max ? (int)number : fallback;
 }
 
+static int ParseWheelFFBRate(const char* value, int fallback) {
+    int rate = ParseWheelInt(value, kWheelFFBBaseHz, kWheelFFBMaxHz, fallback);
+    return rate % kWheelFFBBaseHz == 0 ? rate : fallback;
+}
+
+static int ParseWheelGainSetting(const char* name, const char* value) {
+    if (strcmp(name, "FFBGainPercent") == 0) {
+        wheel_ini_ffb.gain = ParseWheelInt(value, 0, kWheelFFBMaxGainPercent, wheel_ini_ffb.gain);
+    } else if (strcmp(name, "FFBDriveGain") == 0) {
+        wheel_ini_ffb.legacy_drive = ParseWheelInt(value, 10, kWheelFFBMaxGainPercent, wheel_ini_ffb.legacy_drive);
+    } else if (strcmp(name, "FFBGain") == 0) {
+        wheel_ini_ffb.legacy_output = ParseWheelInt(value, 0, 100, wheel_ini_ffb.legacy_output);
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
 #define WHEEL_SETTING(label, key, field, min, max, step) { label, key, min, max, step, offsetof(tHarness_game_config, field) }
 const tWheel_setting gWheel_settings[kWheelSettingsCount] = {
     WHEEL_SETTING("Force feedback", "FFBEnabled", wheel_ffb_enabled, 0, 1, 1),
-    WHEEL_SETTING("Drive gain", "FFBDriveGain", wheel_ffb_drive_gain, 10, 200, 5),
-    WHEEL_SETTING("FFB gain", "FFBGain", wheel_ffb_gain, 0, 100, 1),
+    WHEEL_SETTING("FFB gain", "FFBGainPercent", wheel_ffb_gain, 0, kWheelFFBMaxGainPercent, 1),
+    WHEEL_SETTING("FFB interpolation", "FFBInterpolationHz", wheel_ffb_interpolation_hz, kWheelFFBBaseHz, kWheelFFBMaxHz, kWheelFFBBaseHz),
     WHEEL_SETTING("FFB meter", "FFBMeter", wheel_ffb_meter, 0, 1, 1),
     WHEEL_SETTING("Invert FFB", "InvertFFB", wheel_ffb_invert, 0, 1, 1),
     WHEEL_SETTING("Driver rotation", "RotationDegrees", wheel_rotation_degrees, 1, 10000, 10),
@@ -590,10 +619,17 @@ static void ParseWheelButtonSetting(const char* name, const char* value) {
 static int ParseWheelMenuSetting(void* user, const char* section, const char* name, const char* value) {
     int i;
     if (strcmp(section, "Wheel") == 0) {
+        if (ParseWheelGainSetting(name, value)) {
+            return 1;
+        }
         for (i = 0; i < kWheelSettingsCount; ++i) {
             if (strcmp(gWheel_settings[i].ini_key, name) == 0) {
                 int* setting = WheelSettingValue(i);
-                *setting = ParseWheelInt(value, gWheel_settings[i].min, gWheel_settings[i].max, *setting);
+                if (setting == &harness_game_config.wheel_ffb_interpolation_hz) {
+                    *setting = ParseWheelFFBRate(value, *setting);
+                } else {
+                    *setting = ParseWheelInt(value, gWheel_settings[i].min, gWheel_settings[i].max, *setting);
+                }
                 break;
             }
         }
@@ -705,6 +741,9 @@ int Harness_SaveWheelSettings(const int values[kWheelSettingsCount], const tWhee
 static void ParseWheelSetting(const char* name, const char* value) {
     int i;
 
+    if (ParseWheelGainSetting(name, value)) {
+        return;
+    }
     if (strcmp(name, "Enabled") == 0) {
         harness_game_config.wheel_enabled = strcmp(value, "1") == 0;
     } else if (strcmp(name, "RotationDegrees") == 0) {
@@ -715,10 +754,8 @@ static void ParseWheelSetting(const char* name, const char* value) {
         harness_game_config.wheel_steering_center = ParseWheelInt(value, -32768, 32767, 0);
     } else if (strcmp(name, "FFBEnabled") == 0) {
         harness_game_config.wheel_ffb_enabled = strcmp(value, "1") == 0;
-    } else if (strcmp(name, "FFBGain") == 0) {
-        harness_game_config.wheel_ffb_gain = ParseWheelInt(value, 0, 100, 10);
-    } else if (strcmp(name, "FFBDriveGain") == 0) {
-        harness_game_config.wheel_ffb_drive_gain = ParseWheelInt(value, 10, 200, 100);
+    } else if (strcmp(name, "FFBInterpolationHz") == 0) {
+        harness_game_config.wheel_ffb_interpolation_hz = ParseWheelFFBRate(value, harness_game_config.wheel_ffb_interpolation_hz);
     } else if (strcmp(name, "FFBMeter") == 0) {
         harness_game_config.wheel_ffb_meter = strcmp(value, "0") != 0;
     } else if (strcmp(name, "InvertFFB") == 0) {

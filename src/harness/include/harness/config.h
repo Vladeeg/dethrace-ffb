@@ -66,7 +66,7 @@ typedef struct tHarness_game_config {
     int wheel_lock_degrees;
     int wheel_ffb_enabled;
     int wheel_ffb_gain;
-    int wheel_ffb_drive_gain;
+    int wheel_ffb_interpolation_hz;
     int wheel_ffb_meter;
     int wheel_ffb_invert;
     int wheel_ffb_telemetry;
@@ -89,7 +89,7 @@ typedef struct tHarness_game_config {
     char default_game[256];
 } tHarness_game_config;
 
-enum { kWheelSettingsCount = 10 };
+enum { kWheelSettingsCount = 10, kWheelFFBMaxGainPercent = 200 };
 
 typedef struct tWheel_setting {
     const char* label;

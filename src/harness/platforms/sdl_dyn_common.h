@@ -7,6 +7,9 @@
 #ifdef CreateWindow
 #undef CreateWindow
 #endif
+#ifdef CreateMutex
+#undef CreateMutex
+#endif
 static void *Harness_LoadObject(const char *name) {
     return LoadLibraryA(name);
 }

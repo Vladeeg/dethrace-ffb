@@ -161,12 +161,35 @@ float Wheel_ColumnSignal(const tWheel_column_moments* moments, float reference_l
     return torque * SmoothRamp((speed - 2.f) / 8.f);
 }
 
-float Wheel_LimitRoadTorque(float torque, int drive_gain_percent, int* clipped) {
-    torque *= drive_gain_percent / 100.f;
+float Wheel_LimitRoadTorque(float torque, int gain_percent, int* clipped) {
+    torque *= gain_percent / 100.f;
     if (clipped != NULL) {
         *clipped = torque < -1.f || torque > 1.f;
     }
     return ClampTorque(torque);
+}
+
+float Wheel_FFBRampValue(const tWheel_ffb_ramp* ramp, unsigned int now) {
+    unsigned int elapsed = now - ramp->start_ms;
+    if (elapsed >= ramp->duration_ms) {
+        return ramp->target;
+    }
+    return ramp->from + (ramp->target - ramp->from) * (elapsed / (float)ramp->duration_ms);
+}
+
+void Wheel_FFBRampTo(tWheel_ffb_ramp* ramp, float target, unsigned int now, unsigned int duration_ms) {
+    // Start from the current interpolated value, even if the next sample arrived early.
+    ramp->from = duration_ms ? Wheel_FFBRampValue(ramp, now) : target;
+    ramp->target = target;
+    ramp->start_ms = now;
+    ramp->duration_ms = duration_ms;
+}
+
+unsigned int Wheel_FFBIntervalMs(unsigned int hz, unsigned int* fraction) {
+    // Carry fractional milliseconds (13, 13, 14 at 75 Hz) without accumulating drift.
+    unsigned int units = 1000 + *fraction;
+    *fraction = units % hz;
+    return units / hz;
 }
 
 float Wheel_ColumnDampingScale(float front_load, float reference_load, float speed) {

@@ -46,7 +46,8 @@ typedef struct tHarness_platform {
     void (*DisarmWheelButtons)(void);
     void (*ReloadWheelInputs)(void);
     // Normalized road torque (+right, -left) and column damping scale. Inactive stops all effects.
-    void (*SetWheelTorque)(float torque, float damping, int road_clipped, int active);
+    // step_ms is nonzero only when a fresh road sample is published.
+    void (*SetWheelTorque)(float torque, float damping, unsigned int step_ms, int road_clipped, int active);
     // Returns nonzero for an available haptic output. Level is the last command in [-32767, 32767].
     int (*GetWheelFFBStatus)(int* level, int* clipped);
 

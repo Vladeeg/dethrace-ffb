@@ -11,6 +11,8 @@
 #include "globvrpb.h"
 #include "grafdata.h"
 #include "graphics.h"
+#include "harness/config.h"
+#include "harness/hooks.h"
 #include "harness/trace.h"
 #include "netgame.h"
 #include "pd/sys.h"
@@ -406,10 +408,12 @@ void DubreyBar(int pX_index, int pY, int pColour) {
     BrPixelmapLine(gBack_screen, x, pY, x, gCurrent_graf_data->ps_bar_height + pY, pColour);
 }
 
-// IDA: void __usercall DoPSPowerHeadup(int pY@<EAX>, int pLevel@<EDX>, char *pName@<EBX>, int pBar_colour@<ECX>)
-// FUNCTION: CARM95 0x004c530b
-void DoPSPowerHeadup(int pY, int pLevel, char* pName, int pBar_colour) {
-    char s[16];
+static int PSHeadupBarCount(void) {
+    int bars_per_level = gCurrent_graf_data->ps_bars_per_level;
+    return (6 - bars_per_level) * bars_per_level + 2;
+}
+
+static void DrawPSHeadupBars(int pY, int pFilled, char* pName, int pBar_colour) {
     int i;
 
 #ifdef DETHRACE_3DFX_PATCH
@@ -421,20 +425,41 @@ void DoPSPowerHeadup(int pY, int pLevel, char* pName, int pBar_colour) {
     DimRectangle(gBack_screen, gCurrent_graf_data->ps_dim_left, pY, gCurrent_graf_data->ps_dim_right, gCurrent_graf_data->ps_dim_height + pY, 1);
     TransDRPixelmapText(gBack_screen, gCurrent_graf_data->ps_name_left, gCurrent_graf_data->ps_name_top_border + pY, gFonts + 6, pName, gBack_screen->width);
 
-    pLevel = gCurrent_graf_data->ps_bars_per_level * pLevel;
     pY += gCurrent_graf_data->ps_bar_top_border;
-    for (i = (6 - gCurrent_graf_data->ps_bars_per_level) * gCurrent_graf_data->ps_bars_per_level + 1; i > pLevel + 1; i--) {
+    for (i = PSHeadupBarCount() - 1; i >= pFilled; i--) {
         DubreyBar(i, pY, 0);
     }
-    for (i = pLevel + 1; i >= 0; i--) {
+    for (i = pFilled - 1; i >= 0; i--) {
         DubreyBar(i, pY, pBar_colour);
     }
+}
+
+// IDA: void __usercall DoPSPowerHeadup(int pY@<EAX>, int pLevel@<EDX>, char *pName@<EBX>, int pBar_colour@<ECX>)
+// FUNCTION: CARM95 0x004c530b
+void DoPSPowerHeadup(int pY, int pLevel, char* pName, int pBar_colour) {
+    DrawPSHeadupBars(pY, gCurrent_graf_data->ps_bars_per_level * pLevel + 2, pName, pBar_colour);
+}
+
+static void DrawWheelFFBMeter(void) {
+    int level, clipped, filled;
+    int cockpit = gProgram_state.cockpit_on;
+    int armour_y = gCurrent_graf_data->armour_headup_y[cockpit];
+    int row_gap = gCurrent_graf_data->power_headup_y[cockpit] - armour_y;
+    int y = armour_y - row_gap;
+
+    if (!harness_game_config.wheel_ffb_meter || !gProgram_state.racing || gAction_replay_mode || gMap_mode
+        || gFonts[kFont_NEWHITE].images == NULL || gHarness_platform.GetWheelFFBStatus == NULL
+        || !gHarness_platform.GetWheelFFBStatus(&level, &clipped)) {
+        return;
+    }
+    filled = (abs(level) * PSHeadupBarCount() + 16383) / 32767;
+    DrawPSHeadupBars(y, clipped && filled == 0 ? 1 : filled, "F", clipped ? 4 : 52);
 }
 
 // IDA: void __cdecl DoPSPowerupHeadups()
 // FUNCTION: CARM95 0x004c5288
 void DoPSPowerupHeadups(void) {
-
+    DrawWheelFFBMeter();
     DoPSPowerHeadup(gCurrent_graf_data->armour_headup_y[gProgram_state.cockpit_on], gProgram_state.current_car.power_up_levels[0], "A", 45);
     DoPSPowerHeadup(gCurrent_graf_data->power_headup_y[gProgram_state.cockpit_on], gProgram_state.current_car.power_up_levels[1], "P", 99);
     DoPSPowerHeadup(gCurrent_graf_data->offense_headup_y[gProgram_state.cockpit_on], gProgram_state.current_car.power_up_levels[2], "O", 4);

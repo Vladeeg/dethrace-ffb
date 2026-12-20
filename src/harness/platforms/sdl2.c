@@ -53,7 +53,27 @@ static struct {
     int have_steering_sample;
     float last_steering_angle;
     Uint32 last_steering_time;
+    // Published by the game thread; the timer never reads game state or polls input.
+    tWheel_ffb_ramp road;
+    int active;
+    Uint32 last_feed;
+    Uint32 next_tick;
+    unsigned int tick_fraction;
+    int raw;
+    float angle;
+    float speed;
+    float damping;
+    float wall;
+    int use_soft_lock;
+    int lock_degrees;
+    int wall_degrees;
+    int gain;
+    int invert;
+    int telemetry;
+    unsigned int rate_hz;
 } wheel_ffb;
+static SDL_mutex* wheel_ffb_mutex;
+static SDL_TimerID wheel_ffb_timer;
 static FILE* wheel_output_log;
 static int wheel_output_log_attempted;
 
@@ -62,6 +82,8 @@ enum {
     kFFB_refresh_ms = 30,
     kFFB_effect_ms = 70,
     kFFB_velocity_max_sample_ms = 50,
+    kFFB_feed_timeout_ms = 60,
+    kFFB_idle_poll_ms = 10,
 };
 
 static SDL_Renderer* renderer;
@@ -165,7 +187,20 @@ static int SDL2_Harness_SetWindowPos(void* hWnd, int x, int y, int nWidth, int n
     return 0;
 }
 
-static void SDL2_CloseWheelFFB(void) {
+static void SDL2_LockWheelFFB(void) {
+    if (wheel_ffb_mutex != NULL) {
+        SDL2_LockMutex(wheel_ffb_mutex);
+    }
+}
+
+static void SDL2_UnlockWheelFFB(void) {
+    if (wheel_ffb_mutex != NULL) {
+        SDL2_UnlockMutex(wheel_ffb_mutex);
+    }
+}
+
+// All effect and device operations are serialized with the timer callback.
+static void SDL2_CloseWheelFFBLocked(void) {
     if (wheel_ffb.device != NULL) {
         if (wheel_ffb.id >= 0) {
             if (wheel_ffb.playing) {
@@ -179,54 +214,68 @@ static void SDL2_CloseWheelFFB(void) {
     wheel_ffb.id = -1;
 }
 
+static void SDL2_CloseWheelFFB(void) {
+    SDL2_LockWheelFFB();
+    SDL2_CloseWheelFFBLocked();
+    SDL2_UnlockWheelFFB();
+}
+
 static void SDL2_StopWheelEffect(void) {
     if (wheel_ffb.playing && SDL2_HapticStopEffect(wheel_ffb.device, wheel_ffb.id) < 0) {
         LOG_WARN2("Could not stop wheel FFB; closing device: %s", SDL2_GetError());
-        SDL2_CloseWheelFFB();
+        SDL2_CloseWheelFFBLocked();
     }
     wheel_ffb.playing = 0;
     wheel_ffb.wall_active = 0;
     wheel_ffb.last_damping = 0.f;
 }
 
-static void SDL2_LogWheelOutput(Uint32 now, int raw, float angle, float speed, float target,
-    float damping, float wall, int level, const char* event) {
-    if (!harness_game_config.wheel_ffb_telemetry) {
+static void SDL2_OpenWheelOutputLog(void) {
+    char path[MAX_PATH + sizeof("wheel-ffb-output.csv")];
+    if (!wheel_ffb.telemetry || wheel_output_log_attempted) {
         return;
     }
-    if (!wheel_output_log_attempted) {
-        char path[MAX_PATH + sizeof("wheel-ffb-output.csv")];
-        wheel_output_log_attempted = 1;
-        if (OS_GetPrefPath(path, "dethrace") == 0) {
-            strcat(path, "wheel-ffb-output.csv");
-            wheel_output_log = fopen(path, "w");
-        }
-        if (wheel_output_log == NULL) {
-            LOG_WARN("Could not open wheel-ffb-output.csv in the preferences directory");
-            return;
-        }
-        fputs("game_ticks_ms,steering_raw,wheel_deg,wheel_deg_s,model_torque,column_damping,"
-            "soft_lock,ffb_gain,command_level,event,drive_gain,ffb_response\n", wheel_output_log);
+    wheel_output_log_attempted = 1;
+    if (OS_GetPrefPath(path, "dethrace") == 0) {
+        strcat(path, "wheel-ffb-output.csv");
+        wheel_output_log = fopen(path, "w");
     }
-    if (wheel_output_log != NULL) {
-        fprintf(wheel_output_log, "%lu,%d,%.5f,%.4f,%.6f,%.6f,%.6f,%d,%d,%s,%d,linear\n",
-            (unsigned long)now, raw, angle, speed, target, damping, wall,
-            harness_game_config.wheel_ffb_gain, level, event, harness_game_config.wheel_ffb_drive_gain);
+    if (wheel_output_log == NULL) {
+        LOG_WARN("Could not open wheel-ffb-output.csv in the preferences directory");
+        return;
+    }
+    fputs("game_ticks_ms,steering_raw,wheel_deg,wheel_deg_s,model_torque,column_damping,"
+        "soft_lock,command_level,event,drive_gain,ffb_response,road_torque,interpolation_hz\n", wheel_output_log);
+}
+
+static void SDL2_LogWheelOutput(Uint32 now, float road, float damping, float wall, int level, const char* event) {
+    if (wheel_ffb.telemetry && wheel_output_log != NULL) {
+        fprintf(wheel_output_log, "%lu,%d,%.5f,%.4f,%.6f,%.6f,%.6f,%d,%s,%d,linear,%.6f,%u\n",
+            (unsigned long)now, wheel_ffb.raw, wheel_ffb.angle, wheel_ffb.speed, wheel_ffb.road.target, damping, wall,
+            level, event, wheel_ffb.gain, road, wheel_ffb.rate_hz);
     }
 }
 
-static void SDL2_StopWheelFFB(void) {
+static void SDL2_StopWheelFFBLocked(const char* event) {
     int was_playing = wheel_ffb.playing;
     SDL2_StopWheelEffect();
-    if (was_playing && harness_game_config.wheel_ffb_telemetry) {
-        SDL2_LogWheelOutput(SDL2_GetTicks(), kWheelRawUnavailable, 0.f, 0.f, 0.f, 0.f, 0.f, 0,
-            wheel_ffb.device != NULL ? "stop_inactive" : "stop_error");
+    if (was_playing) {
+        SDL2_LogWheelOutput(SDL2_GetTicks(), 0.f, 0.f, 0.f, 0, event);
     }
+    wheel_ffb.active = 0;
     wheel_ffb.have_steering_sample = 0;
     wheel_ffb.clip_seen = 0;
 }
 
-static void SDL2_OpenWheelFFB(SDL_Joystick* joystick, const char* name) {
+static void SDL2_StopWheelFFB(void) {
+    SDL2_LockWheelFFB();
+    SDL2_StopWheelFFBLocked("stop_inactive");
+    SDL2_UnlockWheelFFB();
+}
+
+static Uint32 SDLCALL SDL2_WheelFFBTimer(Uint32 interval, void* data);
+
+static void SDL2_OpenWheelFFBLocked(SDL_Joystick* joystick, const char* name) {
     if (!haptic_initialized || !harness_game_config.wheel_ffb_enabled) {
         return;
     }
@@ -238,7 +287,7 @@ static void SDL2_OpenWheelFFB(SDL_Joystick* joystick, const char* name) {
     }
     if (!(SDL2_HapticQuery(wheel_ffb.device) & SDL_HAPTIC_CONSTANT)) {
         LOG_WARN2("Wheel FFB unavailable: %s does not expose SDL_HAPTIC_CONSTANT", name);
-        SDL2_CloseWheelFFB();
+        SDL2_CloseWheelFFBLocked();
         return;
     }
     wheel_ffb.effect.type = SDL_HAPTIC_CONSTANT;
@@ -253,11 +302,27 @@ static void SDL2_OpenWheelFFB(SDL_Joystick* joystick, const char* name) {
     }
     if (wheel_ffb.id < 0) {
         LOG_WARN2("Could not create constant wheel FFB effect: %s", SDL2_GetError());
-        SDL2_CloseWheelFFB();
+        SDL2_CloseWheelFFBLocked();
         return;
     }
-    LOG_INFO3("Wheel FFB ready: %s (steering column, gain %d%%)", name, harness_game_config.wheel_ffb_gain);
-    LOG_INFO2("Wheel FFB response: Linear (drive gain %d%%)", harness_game_config.wheel_ffb_drive_gain);
+    wheel_ffb.gain = harness_game_config.wheel_ffb_gain;
+    wheel_ffb.invert = harness_game_config.wheel_ffb_invert;
+    wheel_ffb.telemetry = harness_game_config.wheel_ffb_telemetry;
+    wheel_ffb.lock_degrees = harness_game_config.wheel_lock_degrees;
+    wheel_ffb.wall_degrees = harness_game_config.wheel_soft_lock_wall_degrees;
+    wheel_ffb.use_soft_lock = harness_game_config.wheel_soft_lock && harness_game_config.wheel_soft_lock_gain > 0
+        && wheel_ffb.lock_degrees < harness_game_config.wheel_rotation_degrees;
+    wheel_ffb.rate_hz = harness_game_config.wheel_ffb_interpolation_hz;
+    if (wheel_ffb.rate_hz > kWheelFFBBaseHz && wheel_ffb_mutex != NULL && wheel_ffb_timer == 0
+        && SDL2_InitSubSystem(SDL_INIT_TIMER) == 0) {
+        wheel_ffb_timer = SDL2_AddTimer(kFFB_idle_poll_ms, SDL2_WheelFFBTimer, NULL);
+    }
+    if (wheel_ffb.rate_hz > kWheelFFBBaseHz && wheel_ffb_timer == 0) {
+        LOG_WARN("Wheel FFB timer unavailable; using direct road samples");
+        wheel_ffb.rate_hz = kWheelFFBBaseHz;
+    }
+    LOG_INFO3("Wheel FFB ready: %s (steering column, gain %d%%)", name, wheel_ffb.gain);
+    LOG_INFO2("Wheel FFB response: Linear (interpolation %u Hz)", wheel_ffb.rate_hz);
     if (harness_game_config.wheel_soft_lock && harness_game_config.wheel_soft_lock_gain > 0
         && harness_game_config.wheel_ffb_gain > 0) {
         if (harness_game_config.wheel_lock_degrees < harness_game_config.wheel_rotation_degrees) {
@@ -295,96 +360,61 @@ static float SDL2_WheelSteeringSpeed(float angle, Uint32 now) {
 static int SDL2_GetWheelFFBStatus(int* level, int* clipped) {
     SDL_Joystick* joystick = wheel_inputs[eWheel_steering].joystick;
     Uint32 now;
-    if (wheel_ffb.device == NULL || !harness_game_config.wheel_ffb_enabled || window == NULL
-        || !(SDL2_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) || joystick == NULL || !SDL2_JoystickGetAttached(joystick)) {
+    if (!harness_game_config.wheel_ffb_enabled || window == NULL || !(SDL2_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)
+        || joystick == NULL || !SDL2_JoystickGetAttached(joystick)) {
+        return 0;
+    }
+    SDL2_LockWheelFFB();
+    if (wheel_ffb.device == NULL) {
+        SDL2_UnlockWheelFFB();
         return 0;
     }
     now = SDL2_GetTicks();
     *level = wheel_ffb.playing && now - wheel_ffb.last_start < kFFB_effect_ms ? wheel_ffb.effect.constant.level : 0;
     *clipped = wheel_ffb.clip_seen && now - wheel_ffb.last_clip < 400;
+    SDL2_UnlockWheelFFB();
     return 1;
 }
 
-static void SDL2_Harness_SetWheelTorque(float torque, float damping, int road_clipped, int active) {
-    SDL_Joystick* joystick = wheel_inputs[eWheel_steering].joystick;
-    const tHarness_game_config* config = &harness_game_config;
-    if (wheel_ffb.device == NULL) {
-        return;
-    }
-    if (!active || !config->wheel_ffb_enabled || config->wheel_ffb_gain == 0 || window == NULL || !(SDL2_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)
-        || joystick == NULL || !SDL2_JoystickGetAttached(joystick)) {
-        SDL2_StopWheelFFB();
-        return;
-    }
-    Uint32 now = SDL2_GetTicks();
-    Uint32 elapsed = now - wheel_ffb.last_write;
-    if (road_clipped) {
-        wheel_ffb.last_clip = now;
-        wheel_ffb.clip_seen = 1;
-    }
-    int use_soft_lock = config->wheel_soft_lock && config->wheel_soft_lock_gain > 0
-        && config->wheel_lock_degrees < config->wheel_rotation_degrees;
-    int raw = kWheelRawUnavailable;
-    float angle = 0.f;
-    float wheel_speed = 0.f;
-    float wall = 0.f;
-    float column_damping = 0.f;
-    if (use_soft_lock || damping > 0.f || config->wheel_ffb_telemetry) {
-        const tWheel_axis_config* axis = &config->wheel_axes[eWheel_steering];
-        raw = SDL2_JoystickGetAxis(joystick, axis->axis);
-        angle = Wheel_SteeringDegrees(raw, axis, config->wheel_steering_center, config->wheel_rotation_degrees);
-    }
-    if (use_soft_lock || damping > 0.f) {
-        wheel_speed = SDL2_WheelSteeringSpeed(angle, now);
-        if (use_soft_lock) {
-            wall = Wheel_SoftLockForce(angle, wheel_speed, config->wheel_lock_degrees,
-                config->wheel_soft_lock_wall_degrees, config->wheel_soft_lock_gain);
-        }
-        column_damping = Wheel_ColumnDamping(wheel_speed, damping);
-    } else {
-        wheel_ffb.have_steering_sample = 0;
-    }
-    // Do not wait for a road FFB tick when either motion-dependent effect would push the wrong way.
-    if (wheel_ffb.playing && elapsed < kFFB_update_ms && !(wheel_ffb.wall_active && wall == 0.f)
-        && !(wheel_ffb.last_damping != 0.f && wheel_ffb.last_damping * column_damping <= 0.f)) {
-        return;
-    }
+static void SDL2_WriteWheelForce(Uint32 now) {
+    float road = Wheel_FFBRampValue(&wheel_ffb.road, now);
+    int motion_fresh = now - wheel_ffb.last_feed <= kFFB_velocity_max_sample_ms;
+    float damping = motion_fresh ? wheel_ffb.damping : 0.f;
+    float wall = motion_fresh ? wheel_ffb.wall : 0.f;
     if (now - wheel_ffb.last_start >= kFFB_effect_ms) {
         wheel_ffb.playing = 0;
     }
-    float combined = torque + column_damping;
+    float combined = road + damping;
     if (combined < -1.f || combined > 1.f) {
         combined = combined < 0.f ? -1.f : 1.f;
         wheel_ffb.last_clip = now;
         wheel_ffb.clip_seen = 1;
     }
-    combined *= config->wheel_ffb_gain / 100.f;
-    if (use_soft_lock) {
-        combined = Wheel_MixSoftLock(combined, wall, angle, config->wheel_lock_degrees, config->wheel_soft_lock_wall_degrees);
+    if (wheel_ffb.use_soft_lock && motion_fresh) {
+        combined = Wheel_MixSoftLock(combined, wall, wheel_ffb.angle, wheel_ffb.lock_degrees, wheel_ffb.wall_degrees);
     }
-    Sint16 level = (Sint16)Wheel_ForceLevel(combined, 100, config->wheel_ffb_invert);
+    Sint16 level = (Sint16)Wheel_ForceLevel(combined, 100, wheel_ffb.invert);
     int updated = level != wheel_ffb.effect.constant.level;
     int starting = !wheel_ffb.playing;
     int refreshing = !starting && now - wheel_ffb.last_start >= kFFB_refresh_ms;
     if (level == 0) {
         // Keep tracking angle even when the motor is idle between the stops.
         SDL2_StopWheelEffect();
-        SDL2_LogWheelOutput(now, raw, angle, wheel_speed, torque, column_damping, wall, 0,
-            wheel_ffb.device == NULL ? "stop_error" : starting ? "idle" : "stop_zero");
+        SDL2_LogWheelOutput(now, road, damping, wall, 0, starting ? "idle" : "stop_zero");
         return;
     }
     if (updated) {
         wheel_ffb.effect.constant.level = level;
         if (SDL2_HapticUpdateEffect(wheel_ffb.device, wheel_ffb.id, &wheel_ffb.effect) < 0) {
             LOG_WARN2("Wheel FFB update failed; disabling FFB: %s", SDL2_GetError());
-            SDL2_CloseWheelFFB();
+            SDL2_CloseWheelFFBLocked();
             return;
         }
     }
     if (starting || refreshing) {
         if (SDL2_HapticRunEffect(wheel_ffb.device, wheel_ffb.id, 1) < 0) {
             LOG_WARN2("Wheel FFB playback failed; disabling FFB: %s", SDL2_GetError());
-            SDL2_CloseWheelFFB();
+            SDL2_CloseWheelFFBLocked();
             return;
         }
         wheel_ffb.last_start = now;
@@ -392,9 +422,93 @@ static void SDL2_Harness_SetWheelTorque(float torque, float damping, int road_cl
     }
     wheel_ffb.last_write = now;
     wheel_ffb.wall_active = wall != 0.f;
-    wheel_ffb.last_damping = column_damping;
-    SDL2_LogWheelOutput(now, raw, angle, wheel_speed, torque, column_damping, wall, level,
+    wheel_ffb.last_damping = damping;
+    SDL2_LogWheelOutput(now, road, damping, wall, level,
         starting ? "start" : refreshing ? (updated ? "update_refresh" : "refresh") : updated ? "update" : "hold");
+}
+
+static Uint32 SDLCALL SDL2_WheelFFBTimer(Uint32 interval, void* data) {
+    Uint32 entered = SDL2_GetTicks();
+    Uint32 delay = kFFB_idle_poll_ms;
+    SDL2_LockWheelFFB();
+    if (wheel_ffb.active && wheel_ffb.rate_hz > kWheelFFBBaseHz) {
+        Uint32 now = SDL2_GetTicks();
+        if (now - wheel_ffb.last_feed >= kFFB_feed_timeout_ms) {
+            SDL2_StopWheelFFBLocked("stop_timeout");
+        } else {
+            int due = SDL_TICKS_PASSED(now, wheel_ffb.next_tick);
+            // Skip missed deadlines instead of sending several commands all at once.
+            while (SDL_TICKS_PASSED(now, wheel_ffb.next_tick)) {
+                wheel_ffb.next_tick += Wheel_FFBIntervalMs(wheel_ffb.rate_hz, &wheel_ffb.tick_fraction);
+            }
+            delay = wheel_ffb.next_tick - entered;
+            if (due) {
+                SDL2_WriteWheelForce(now);
+            }
+        }
+    }
+    SDL2_UnlockWheelFFB();
+    return delay;
+}
+
+static void SDL2_Harness_SetWheelTorque(float torque, float damping, unsigned int step_ms, int road_clipped, int active) {
+    SDL_Joystick* joystick = wheel_inputs[eWheel_steering].joystick;
+    const tHarness_game_config* config = &harness_game_config;
+    SDL2_LockWheelFFB();
+    if (wheel_ffb.device == NULL) {
+        SDL2_UnlockWheelFFB();
+        return;
+    }
+    if (!active || !config->wheel_ffb_enabled || wheel_ffb.gain == 0 || window == NULL || !(SDL2_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)
+        || joystick == NULL || !SDL2_JoystickGetAttached(joystick)) {
+        SDL2_StopWheelFFBLocked("stop_inactive");
+        SDL2_UnlockWheelFFB();
+        return;
+    }
+    SDL2_OpenWheelOutputLog();
+    Uint32 now = SDL2_GetTicks();
+    int interpolate = wheel_ffb.rate_hz > kWheelFFBBaseHz;
+    int starting = !wheel_ffb.active;
+    if (starting || !interpolate || (step_ms != 0 && torque != wheel_ffb.road.target)) {
+        Wheel_FFBRampTo(&wheel_ffb.road, torque, now, starting || !interpolate ? 0 : step_ms);
+    }
+    if (starting) {
+        wheel_ffb.tick_fraction = 0;
+        wheel_ffb.next_tick = now + Wheel_FFBIntervalMs(wheel_ffb.rate_hz, &wheel_ffb.tick_fraction);
+        wheel_ffb.active = 1;
+    }
+    wheel_ffb.last_feed = now;
+    if (road_clipped) {
+        wheel_ffb.last_clip = now;
+        wheel_ffb.clip_seen = 1;
+    }
+    wheel_ffb.raw = kWheelRawUnavailable;
+    wheel_ffb.angle = 0.f;
+    wheel_ffb.speed = 0.f;
+    wheel_ffb.wall = 0.f;
+    wheel_ffb.damping = 0.f;
+    if (wheel_ffb.use_soft_lock || damping > 0.f || wheel_ffb.telemetry) {
+        const tWheel_axis_config* axis = &config->wheel_axes[eWheel_steering];
+        wheel_ffb.raw = SDL2_JoystickGetAxis(joystick, axis->axis);
+        wheel_ffb.angle = Wheel_SteeringDegrees(wheel_ffb.raw, axis, config->wheel_steering_center, config->wheel_rotation_degrees);
+    }
+    if (wheel_ffb.use_soft_lock || damping > 0.f) {
+        wheel_ffb.speed = SDL2_WheelSteeringSpeed(wheel_ffb.angle, now);
+        if (wheel_ffb.use_soft_lock) {
+            wheel_ffb.wall = Wheel_SoftLockForce(wheel_ffb.angle, wheel_ffb.speed, wheel_ffb.lock_degrees,
+                wheel_ffb.wall_degrees, config->wheel_soft_lock_gain);
+        }
+        wheel_ffb.damping = Wheel_ColumnDamping(wheel_ffb.speed, damping);
+    } else {
+        wheel_ffb.have_steering_sample = 0;
+    }
+    // Stop stale motion-dependent forces immediately, not at the next interpolation tick.
+    if ((wheel_ffb.wall_active && wheel_ffb.wall == 0.f)
+        || (wheel_ffb.last_damping != 0.f && wheel_ffb.last_damping * wheel_ffb.damping <= 0.f)
+        || (interpolate ? starting : (!wheel_ffb.playing || now - wheel_ffb.last_write >= kFFB_update_ms))) {
+        SDL2_WriteWheelForce(now);
+    }
+    SDL2_UnlockWheelFFB();
 }
 
 static void SDL2_EndWheelAxisCapture(void) {
@@ -430,6 +544,10 @@ static void SDL2_Harness_DestroyWindow(void) {
     SDL2_EndWheelAxisCapture();
     SDL2_StopWheelFFB();
     SDL2_CloseWheelInputs();
+    if (wheel_ffb_timer != 0) {
+        SDL2_RemoveTimer(wheel_ffb_timer);
+        wheel_ffb_timer = 0;
+    }
     if (wheel_output_log != NULL) {
         fclose(wheel_output_log);
         wheel_output_log = NULL;
@@ -440,7 +558,11 @@ static void SDL2_Harness_DestroyWindow(void) {
     if (window != NULL) {
         SDL2_DestroyWindow(window);
     }
-    SDL2_Quit();
+    SDL2_Quit(); // Joins the SDL timer thread before we destroy its mutex.
+    if (wheel_ffb_mutex != NULL) {
+        SDL2_DestroyMutex(wheel_ffb_mutex);
+        wheel_ffb_mutex = NULL;
+    }
     window = NULL;
 }
 
@@ -500,7 +622,9 @@ static void SDL2_BindWheelInputs(int initial_scan) {
             wheel_inputs[i].joystick = joystick;
             LOG_INFO("Wheel input %d: %s, axis %d", i, SDL2_JoystickNameForIndex(index), axis->axis);
             if (i == eWheel_steering) {
-                SDL2_OpenWheelFFB(joystick, SDL2_JoystickNameForIndex(index));
+                SDL2_LockWheelFFB();
+                SDL2_OpenWheelFFBLocked(joystick, SDL2_JoystickNameForIndex(index));
+                SDL2_UnlockWheelFFB();
             }
         }
     }
@@ -1003,6 +1127,7 @@ static void SDL2_Harness_CreateWindow(const char* title, int width, int height, 
     if (SDL2_Init(SDL_INIT_VIDEO) != 0) {
         LOG_PANIC2("SDL_INIT_VIDEO error: %s", SDL2_GetError());
     }
+    wheel_ffb_mutex = SDL2_CreateMutex();
 
     extra_window_flags = SDL_WINDOW_RESIZABLE;
     if (harness_game_config.start_full_screen) {

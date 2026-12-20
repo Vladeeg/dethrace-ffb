@@ -884,6 +884,10 @@ static void DrawWheelSettings(int choice, int mode) {
             TransDRPixelmapText(gBack_screen, 18 * scale, y, font, value, width);
             if (setting->max == 1) {
                 strcpy(value, gWheel_menu_values[i] ? "On" : "Off");
+            } else if (strcmp(setting->ini_key, "FFBGainPercent") == 0) {
+                snprintf(value, sizeof(value), "%d%%", gWheel_menu_values[i]);
+            } else if (strcmp(setting->ini_key, "FFBInterpolationHz") == 0) {
+                snprintf(value, sizeof(value), "%d Hz", gWheel_menu_values[i]);
             } else {
                 snprintf(value, sizeof(value), "%d", gWheel_menu_values[i]);
             }
