@@ -332,6 +332,7 @@ int Harness_Init(int* argc, char* argv[]) {
     harness_game_config.wheel_lock_degrees = 540;
     harness_game_config.wheel_ffb_gain = 10;
     harness_game_config.wheel_ffb_small_slip_gain = 55;
+    harness_game_config.wheel_ffb_smooth_grip = 1;
     harness_game_config.wheel_soft_lock_gain = 12;
     harness_game_config.wheel_soft_lock_wall_degrees = 25;
     harness_game_config.wheel_soft_lock_damping = 50;
@@ -534,6 +535,7 @@ const tWheel_setting gWheel_settings[kWheelSettingsCount] = {
     WHEEL_SETTING("FFB gain", "FFBGain", wheel_ffb_gain, 0, 100, 1),
     WHEEL_SETTING("Invert FFB", "InvertFFB", wheel_ffb_invert, 0, 1, 1),
     WHEEL_SETTING("Small slip gain", "FFBSmallSlipGain", wheel_ffb_small_slip_gain, 0, 100, 1),
+    WHEEL_SETTING("Smooth grip", "FFBSmoothGrip", wheel_ffb_smooth_grip, 0, 1, 1),
     WHEEL_SETTING("Driver rotation", "RotationDegrees", wheel_rotation_degrees, 1, 10000, 10),
     WHEEL_SETTING("In-game rotation", "SteeringLockDegrees", wheel_lock_degrees, 1, 10000, 10),
     WHEEL_SETTING("Soft lock", "SoftLock", wheel_soft_lock, 0, 1, 1),
@@ -723,6 +725,8 @@ static void ParseWheelSetting(const char* name, const char* value) {
         harness_game_config.wheel_ffb_telemetry = strcmp(value, "1") == 0;
     } else if (strcmp(name, "FFBSmallSlipGain") == 0) {
         harness_game_config.wheel_ffb_small_slip_gain = ParseWheelInt(value, 0, 100, 55);
+    } else if (strcmp(name, "FFBSmoothGrip") == 0) {
+        harness_game_config.wheel_ffb_smooth_grip = strcmp(value, "0") != 0;
     } else if (strcmp(name, "SoftLock") == 0) {
         harness_game_config.wheel_soft_lock = strcmp(value, "1") == 0;
     } else if (strcmp(name, "SoftLockGain") == 0) {

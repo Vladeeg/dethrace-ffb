@@ -79,6 +79,7 @@ FFBEnabled = 1
 FFBGain = 10
 InvertFFB = 0
 FFBSmallSlipGain = 55
+FFBSmoothGrip = 1
 ```
 
 FFB uses the configured `SteeringDevice`, not the pedal devices. SDL2 must expose
@@ -98,10 +99,17 @@ no synthetic curb impulses or road texture. The old `FFBModel` and
 rising smoothly to full strength by 2.5° of slip. It does not change steering
 sensitivity.
 
+`FFBSmoothGrip` (shown as **Smooth grip**, enabled by default) preserves weak
+forces and progressively compresses peaks instead of flattening them at the
+old hard limit. It makes pneumatic trail fade over a wider range of front slip
+and makes the separate understeer cue weaker. Set it to `0` to compare against
+the older FFB response. This changes neither vehicle grip nor soft lock.
+
 Optional `FFBTelemetry = 1` writes `wheel-ffb.csv` in the preferences directory.
 It records steering angle, estimated front and rear slip, yaw rate, front lateral
 forces, steering-axis component estimates, and the normalized torque before
-FFB gain, inversion or output filtering. The damper is computed
+FFB gain, inversion or output filtering. In Smooth grip mode `pre_limit_torque`
+records the road signal before peak compression and can exceed 1. The damper is computed
 later from physical wheel speed; the log records its scale, not the motor output.
 The log also records `steering_raw` (SDL2, or `32768` if unavailable),
 `steering_center` (saved calibration), `steering_input` (−65535 to 65535),

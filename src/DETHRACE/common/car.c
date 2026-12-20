@@ -1316,7 +1316,7 @@ static float wheel_ffb_damping;
 
 static void LogWheelTorques(br_scalar speed, br_scalar steer, const br_scalar slip[2], const br_scalar lateral_force[2],
     float yaw_rate, float rear_slip, float torque,
-    const tWheel_column_moments* column, float column_base, float column_damping) {
+    const tWheel_column_moments* column, float column_base, float column_damping, float pre_limit_torque) {
     static FILE* log;
     static int tried_open;
 
@@ -1334,18 +1334,18 @@ static void LogWheelTorques(br_scalar speed, br_scalar steer, const br_scalar sl
         fputs("time_ms,forward_speed,steer_deg_left_positive,slip_fl_deg,slip_fr_deg,lateral_fl,lateral_fr,"
             "yaw_rad_s,slip_rear_deg,torque,"
             "steer_axis_sat,steer_axis_mechanical,steer_axis_jacking,steer_axis_scrub,column_base,column_damping_scale,"
-            "steering_raw,steering_center,steering_input,steering_axis_active,steering_damage,game_ticks_ms\n", log);
+            "steering_raw,steering_center,steering_input,steering_axis_active,steering_damage,game_ticks_ms,pre_limit_torque\n", log);
     }
     if (log != NULL) {
         fprintf(log, "%lu,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.4f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f"
-                     ",%d,%d,%d,%d,%d,%lu\n",
+                     ",%d,%d,%d,%d,%d,%lu,%.6f\n",
             (unsigned long)gLast_mechanics_time, speed, BrRadianToDegree(steer),
             BrRadianToDegree(slip[0]), BrRadianToDegree(slip[1]), lateral_force[0], lateral_force[1],
             yaw_rate, BrRadianToDegree(rear_slip), torque,
             column->sat, column->mechanical_trail, column->jacking, column->scrub, column_base, column_damping,
             gWheel_steering_raw, harness_game_config.wheel_steering_center, gWheel_steering_input, gWheel_steering_active,
             gProgram_state.current_car.damage_units[eDamage_steering].damage_level,
-            (unsigned long)gHarness_platform.GetTicks());
+            (unsigned long)gHarness_platform.GetTicks(), pre_limit_torque);
     }
 }
 
@@ -1368,6 +1368,8 @@ static float CalculateWheelColumnTorque(tCar_spec* car, br_vector3* right_on_roa
     float rear_slip = 0.f;
     tWheel_column_moments column = { 0 };
     float column_base;
+    float pre_limit_torque;
+    int smooth_grip = harness_game_config.wheel_ffb_smooth_grip;
     int n;
 
     BrVector3Cross(&road_forward, &car->road_normal, right_on_road);
@@ -1391,9 +1393,9 @@ static float CalculateWheelColumnTorque(tCar_spec* car, br_vector3* right_on_roa
         lateral_force[n] = BrVector3Dot(front_force, &tire_right) * force[wheel];
         longitudinal_force = BrVector3Dot(front_force, &tire_forward) * force[wheel];
         Wheel_AddColumnContact(&column, longitudinal_force, lateral_force[n], front_load[n], front_grip[n],
-            slip[n], sine, n == 1, Wheel_SmallSlipScale(slip[n], harness_game_config.wheel_ffb_small_slip_gain));
+            slip[n], sine, n == 1, Wheel_SmallSlipScale(slip[n], harness_game_config.wheel_ffb_small_slip_gain), smooth_grip);
     }
-    column_base = Wheel_ColumnSignal(&column, reference_load, forward_speed);
+    column_base = Wheel_ColumnSignal(&column, reference_load, forward_speed, smooth_grip);
     wheel_ffb_damping = Wheel_ColumnDampingScale(front_load[0] + front_load[1], reference_load, forward_speed);
     torque = column_base;
     yaw_rate = BrVector3Dot(&car->omega, &car->road_normal);
@@ -1410,11 +1412,15 @@ static float CalculateWheelColumnTorque(tCar_spec* car, br_vector3* right_on_roa
     if (forward_speed > 3.f && (car->oldd[2] < car->susp_height[1] || car->oldd[3] < car->susp_height[1])) {
         // Infer equivalent steering from actual yaw per unit forward speed.
         torque = Wheel_YawCueTorque(torque, tangent, wheelbase * yaw_rate / forward_speed,
-            forward_speed, 0.5f * ((float)fabs(slip[0]) + (float)fabs(slip[1])), rear_slip);
+            forward_speed, 0.5f * ((float)fabs(slip[0]) + (float)fabs(slip[1])), rear_slip, smooth_grip);
+    }
+    pre_limit_torque = torque;
+    if (smooth_grip) {
+        torque = Wheel_CompressRoadTorque(torque);
     }
     if (harness_game_config.wheel_ffb_telemetry) {
         LogWheelTorques(forward_speed, (br_scalar)atan(tangent), slip, lateral_force, yaw_rate,
-            rear_slip, torque, &column, column_base, wheel_ffb_damping);
+            rear_slip, torque, &column, column_base, wheel_ffb_damping, pre_limit_torque);
     }
     return torque;
 }

@@ -68,13 +68,14 @@ typedef struct tWheel_column_moments {
 
 // Fx forward, Fy right, Fz compressive; steering is left-positive and moment is right-positive.
 void Wheel_AddColumnContact(tWheel_column_moments* moments, float fx, float fy, float fz,
-    float grip, float slip, float steer_sine, int right_wheel, float small_slip_scale);
-float Wheel_ColumnSignal(const tWheel_column_moments* moments, float reference_load, float speed);
+    float grip, float slip, float steer_sine, int right_wheel, float small_slip_scale, int smooth_grip);
+float Wheel_ColumnSignal(const tWheel_column_moments* moments, float reference_load, float speed, int smooth_grip);
+float Wheel_CompressRoadTorque(float torque);
 float Wheel_ColumnDampingScale(float front_load, float reference_load, float speed);
 float Wheel_ColumnDamping(float wheel_speed, float scale);
 // Steering and yaw response use left-positive road-wheel tangents; output is right-positive.
 float Wheel_YawCueTorque(float base, float steer_tangent, float yaw_tangent, float speed,
-    float front_slip, float rear_slip);
+    float front_slip, float rear_slip, int smooth_grip);
 int Wheel_ForceLevel(float torque, int gain_percent, int invert);
 
 #endif
