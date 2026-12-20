@@ -68,12 +68,9 @@ typedef struct tHarness_game_config {
     int wheel_ffb_gain;
     int wheel_ffb_invert;
     int wheel_ffb_telemetry;
-    int wheel_ffb_small_slip_gain;
-    int wheel_ffb_smooth_grip;
     int wheel_soft_lock;
     int wheel_soft_lock_gain;
     int wheel_soft_lock_wall_degrees;
-    int wheel_soft_lock_damping;
 
     int verbose;
     int opengl_3dfx_mode;
@@ -90,7 +87,7 @@ typedef struct tHarness_game_config {
     char default_game[256];
 } tHarness_game_config;
 
-enum { kWheelSettingsCount = 11 };
+enum { kWheelSettingsCount = 8 };
 
 typedef struct tWheel_setting {
     const char* label;

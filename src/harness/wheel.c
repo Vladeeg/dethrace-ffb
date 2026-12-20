@@ -83,20 +83,20 @@ static float SmoothRamp(float x) {
     return x * x * (3.f - 2.f * x);
 }
 
-float Wheel_SoftLockForce(float angle, float velocity, int lock, int wall_degrees,
-    int gain_percent, int damping_percent) {
+float Wheel_SoftLockForce(float angle, float velocity, int lock, int wall_degrees, int gain_percent) {
+    const float release_speed = 6.f;
+    const float full_speed = 66.f;
     float outward_speed = angle < 0.f ? -velocity : velocity;
     float edge = (angle < 0.f ? -angle : angle) - lock * 0.5f;
-    float full_speed = 30.f + 0.45f * damping_percent;
     float force;
-    if (!(edge > 0.f && outward_speed > 6.f) || gain_percent <= 0 || wall_degrees <= 0) {
+    if (!(edge > 0.f && outward_speed > release_speed) || gain_percent <= 0 || wall_degrees <= 0) {
         return 0.f;
     }
     if (gain_percent > kWheelSoftLockMaxGain) {
         gain_percent = kWheelSoftLockMaxGain;
     }
     // A one-way brake: oppose travel further into the stop, never act as a loaded spring at rest or on return.
-    force = SmoothRamp(edge / wall_degrees) * SmoothRamp((outward_speed - 6.f) / (full_speed - 6.f))
+    force = SmoothRamp(edge / wall_degrees) * SmoothRamp((outward_speed - release_speed) / (full_speed - release_speed))
         * (gain_percent / 100.f);
     return angle < 0.f ? force : -force;
 }
@@ -122,25 +122,14 @@ float Wheel_PedalFraction(int input) {
     return input > 0 ? ClampTorque(input / 65535.f) : 0.f;
 }
 
-float Wheel_SmallSlipScale(float slip_radians, int gain_percent) {
-    const float full_gain_at = 0.04363323f; // 2.5 degrees
-    float ramp = (slip_radians < 0.f ? -slip_radians : slip_radians) / full_gain_at;
-    float gain = gain_percent / 100.f;
-    if (!(ramp < 1.f)) {
-        return 1.f;
-    }
-    ramp = ramp * ramp * (3.f - 2.f * ramp);
-    return gain + (1.f - gain) * ramp;
-}
-
 void Wheel_AddColumnContact(tWheel_column_moments* moments, float fx, float fy, float fz,
-    float grip, float slip, float steer_sine, int right_wheel, float small_slip_scale, int smooth_grip) {
+    float grip, float slip, float steer_sine, int right_wheel) {
     const float mechanical_trail = 0.022f;
     const float max_pneumatic_trail = 0.055f;
     const float jacking_arm = 0.018f;
     const float scrub_radius = right_wheel ? 0.015f : -0.015f;
     const float fade_start = 0.05235988f; // 3 degrees
-    const float fade_end = smooth_grip ? 0.29670597f : 0.22689280f; // 17 or 13 degrees
+    const float fade_end = 0.29670597f; // 17 degrees
     float pneumatic_fraction;
     if (!(fz > 0.f)) {
         return;
@@ -150,13 +139,13 @@ void Wheel_AddColumnContact(tWheel_column_moments* moments, float fx, float fy, 
         // Use delivered longitudinal force relative to available grip, not guessed wheel RPM.
         pneumatic_fraction *= 1.f - 0.6f * SmoothRamp(((float)fabs(fx) / grip - 0.35f) / 0.60f);
     }
-    moments->sat -= fy * max_pneumatic_trail * pneumatic_fraction * small_slip_scale;
-    moments->mechanical_trail -= fy * mechanical_trail * small_slip_scale;
+    moments->sat -= fy * max_pneumatic_trail * pneumatic_fraction;
+    moments->mechanical_trail -= fy * mechanical_trail;
     moments->jacking += fz * jacking_arm * steer_sine;
     moments->scrub -= fx * scrub_radius;
 }
 
-float Wheel_ColumnSignal(const tWheel_column_moments* moments, float reference_load, float speed, int smooth_grip) {
+float Wheel_ColumnSignal(const tWheel_column_moments* moments, float reference_load, float speed) {
     const float steering_ratio = 14.f;
     const float reference_arm = 0.08f;
     float shaft_moment;
@@ -168,8 +157,8 @@ float Wheel_ColumnSignal(const tWheel_column_moments* moments, float reference_l
     shaft_moment = (moments->sat + moments->mechanical_trail + moments->jacking + moments->scrub) / steering_ratio;
     reference_shaft_moment = reference_load * (reference_arm / steering_ratio);
     torque = shaft_moment / reference_shaft_moment;
-    // The progressive path retains overload until after adding the yaw cues.
-    return (smooth_grip ? torque : ClampTorque(torque)) * SmoothRamp((speed - 2.f) / 8.f);
+    // Retain overload until after adding the yaw cues.
+    return torque * SmoothRamp((speed - 2.f) / 8.f);
 }
 
 float Wheel_CompressRoadTorque(float torque) {
@@ -201,7 +190,7 @@ float Wheel_ColumnDamping(float wheel_speed, float scale) {
 }
 
 float Wheel_YawCueTorque(float base, float steer_tangent, float yaw_tangent, float speed,
-    float front_slip, float rear_slip, int smooth_grip) {
+    float front_slip, float rear_slip) {
     float fade = SmoothRamp((speed - 3.f) / 7.f);
     float expected = (float)fabs(steer_tangent);
     float actual = (float)fabs(yaw_tangent);
@@ -214,8 +203,7 @@ float Wheel_YawCueTorque(float base, float steer_tangent, float yaw_tangent, flo
     float excess = SmoothRamp((actual - expected * (1.f - opposite) - 0.025f) / 0.125f) * rear_gate;
     float countersteer = (yaw_tangent < 0.f ? -0.2f : 0.2f) * excess;
     // The pneumatic trail already lightens at increasing slip; avoid an equally strong second reduction.
-    float result = base * (1.f - (smooth_grip ? 0.18f : 0.45f) * fade * deficit) + fade * countersteer;
-    return smooth_grip ? result : ClampTorque(result);
+    return base * (1.f - 0.18f * fade * deficit) + fade * countersteer;
 }
 
 int Wheel_ForceLevel(float torque, int gain_percent, int invert) {

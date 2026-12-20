@@ -78,14 +78,15 @@ Add these keys to the **same** `[Wheel]` section to opt in:
 FFBEnabled = 1
 FFBGain = 10
 InvertFFB = 0
-FFBSmallSlipGain = 55
-FFBSmoothGrip = 1
 ```
 
 FFB uses the configured `SteeringDevice`, not the pedal devices. SDL2 must expose
 `SDL_HAPTIC_CONSTANT` for that device; the console prints `Wheel FFB ready` on
 success or a warning on failure. Steering and pedals still work without FFB.
-`FFBGain` is a percentage of the device's available output (0–100, default 10).
+`FFBGain` (0–100, default 10) scales the bounded road signal and its damper
+before mixing in soft lock. At 100% it preserves that signal, rather than
+boosting it, so raising the gain does not add clipping in the game. The driver
+or wheel base may apply its own limits.
 Use `FFBGain = 0` to check for `Wheel FFB ready` without playing any force.
 Start low, especially with direct-drive wheels. FFB estimates steering-column
 moment from front tyre forces, combining pneumatic and mechanical trail, caster
@@ -95,21 +96,16 @@ The geometry is approximate, the output is not calibrated in N·m, and there are
 no synthetic curb impulses or road texture. The old `FFBModel` and
 `FFBMairaColumn` keys are no longer needed and are ignored.
 
-`FFBSmallSlipGain` (0–100, default 55) softens FFB at near-zero tyre slip,
-rising smoothly to full strength by 2.5° of slip. It does not change steering
-sensitivity.
-
-`FFBSmoothGrip` (shown as **Smooth grip**, enabled by default) preserves weak
-forces and progressively compresses peaks instead of flattening them at the
-old hard limit. It makes pneumatic trail fade over a wider range of front slip
-and makes the separate understeer cue weaker. Set it to `0` to compare against
-the older FFB response. This changes neither vehicle grip nor soft lock.
+Weak forces are preserved without a separate low-slip gain. Peaks compress
+progressively, and front slip lightens the wheel without an abrupt drop in
+pneumatic trail. The old `FFBSmoothGrip`, `FFBSmallSlipGain` and
+`SoftLockDamping` keys are ignored and are not written by the menu.
 
 Optional `FFBTelemetry = 1` writes `wheel-ffb.csv` in the preferences directory.
 It records steering angle, estimated front and rear slip, yaw rate, front lateral
 forces, steering-axis component estimates, and the normalized torque before
-FFB gain, inversion or output filtering. In Smooth grip mode `pre_limit_torque`
-records the road signal before peak compression and can exceed 1. The damper is computed
+FFB gain, inversion or output filtering. `pre_limit_torque` records the road
+signal before peak compression and can exceed 1. The damper is computed
 later from physical wheel speed; the log records its scale, not the motor output.
 The log also records `steering_raw` (SDL2, or `32768` if unavailable),
 `steering_center` (saved calibration), `steering_input` (−65535 to 65535),
@@ -136,7 +132,6 @@ centering spring set in the wheel's own driver can still act independently.
 SoftLock = 1
 SoftLockGain = 12
 SoftLockWallDegrees = 25
-SoftLockDamping = 50
 ```
 
 Soft lock is off by default. It uses the calibrated steering input and adds
@@ -146,16 +141,18 @@ This is a motor effect, not a hard stop or a change to the driver's rotation
 setting. It works while driving, including while stopped after the countdown,
 and stops under the same conditions as road FFB.
 
-- `SoftLockGain` sets the strength of the stop separately from road feel.
-  The software stop is capped at 15% of device output, even with higher values
-  in older configurations. `FFBGain = 0` still mutes both.
+- `SoftLockGain` sets the stop's peak command independently of road feel.
+  It is capped at 15% of the SDL2 command range (about 4915 out of 32767),
+  not 15% of `FFBGain` or a measurement at the motor. Road torque fades out
+  across the overtravel, so the commands are not simply added at full strength.
+  `FFBGain = 0` still mutes both.
 - `SoftLockWallDegrees` (1–90, default 25) is the overtravel over which the
   resistance ramps in. A larger number gives a more gradual stop.
 - The stop **only resists motion farther past an edge**. It does not hold a
-  stationary wheel or push it back after you ease off. `SoftLockDamping`
-  (0–100, default 50) adjusts how quickly the stop builds force with outward
-  speed: higher values soften slower movement. The release behavior cannot
-  be disabled.
+  stationary wheel or push it back after you ease off. A fixed velocity ramp
+  makes slow movement lighter without adding drag inside the usable range.
+  If the driver range and the in-game range are equal, the software stop cannot
+  engage; a stop at the end of the range then comes from the wheel itself.
 
 Start at low gain and do not deliberately set the wheel oscillating. Disable
 `SoftLock` if the stop still behaves unexpectedly.

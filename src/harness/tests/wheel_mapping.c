@@ -40,10 +40,8 @@ int main(void) {
     Check(Wheel_ForceLevel(2.f, 10, 0), 3276, 0, "torque caps at configured gain");
     Check(Wheel_ForceLevel(1.f, 0, 0), 0, 0, "zero gain");
 
-    Check((int)(Wheel_SmallSlipScale(0.f, 55) * 1000.f), 550, 0, "small-slip attenuation at zero slip");
-    Check((int)(Wheel_SmallSlipScale(-0.021816615f, 55) * 1000.f), 775, 1, "smooth small-slip fade");
-    Check((int)(Wheel_SmallSlipScale(0.04363323f, 55) * 1000.f), 1000, 0, "full torque outside small-slip region");
-    Check((int)(Wheel_SmallSlipScale(0.f, 100) * 1000.f), 1000, 0, "100 percent reproduces original trail model");
+    Check(Wheel_ForceLevel(0.4f, 25, 0), 3276, 0, "FFB gain scales an already-shaped signal");
+    Check(Wheel_ForceLevel(0.4f, 100, 0), 13106, 0, "100 percent FFB gain preserves signal level");
 
     axis.min = -32768;
     axis.max = 32767;
@@ -53,42 +51,42 @@ int main(void) {
     Check((int)(Wheel_MixSoftLock(0.1f, 0.f, 260.f, 540, 25) * 1000.f), 100, 1, "road torque unaffected before the fade");
     Check((int)(Wheel_MixSoftLock(0.1f, 0.f, 267.5f, 540, 25) * 1000.f), 50, 1, "outward road torque fades before the edge");
     Check((int)(Wheel_MixSoftLock(0.1f, 0.f, 270.f, 540, 25) * 1000.f), 0, 0, "no outward road torque at the edge");
-    Check((int)(Wheel_SoftLockForce(270.f, 180.f, 540, 25, 12, 80) * 1000.f), 0, 0, "zero lock torque before overtravel");
-    Check((int)(Wheel_SoftLockForce(271.f, 180.f, 540, 25, 12, 80) * 1000000.f), -560, 1, "gentle start at one degree overtravel");
-    Check((int)(Wheel_SoftLockForce(282.5f, 180.f, 540, 25, 12, 80) * 1000.f), -60, 1, "right stop halfway up its ramp");
-    Check((int)(Wheel_SoftLockForce(-282.5f, -180.f, 540, 25, 12, 80) * 1000.f), 60, 1, "left stop is symmetric");
-    Check((int)(Wheel_SoftLockForce(295.f, 36.f, 540, 25, 12, 80) * 1000.f), -60, 1, "low speed softens engagement");
-    Check((int)(Wheel_SoftLockForce(295.f, 180.f, 540, 25, 80, 80) * 1000.f), -150, 1, "old high gain safely capped");
-    Check((int)(Wheel_SoftLockForce(295.f, 3.f, 540, 25, 80, 80) * 1000.f), 0, 0, "ignore tiny velocity near rest");
-    Check((int)(Wheel_SoftLockForce(295.f, 0.f, 540, 25, 80, 80) * 1000.f), 0, 0, "no spring at rest");
-    Check((int)(Wheel_SoftLockForce(295.f, -180.f, 540, 25, 80, 80) * 1000.f), 0, 0, "no torque on return from right stop");
-    Check((int)(Wheel_SoftLockForce(-295.f, 180.f, 540, 25, 80, 0) * 1000.f), 0, 0, "no torque on return even at zero damping");
+    Check((int)(Wheel_SoftLockForce(270.f, 180.f, 540, 25, 12) * 1000.f), 0, 0, "zero lock torque before overtravel");
+    Check((int)(Wheel_SoftLockForce(271.f, 180.f, 540, 25, 12) * 1000000.f), -560, 1, "gentle start at one degree overtravel");
+    Check((int)(Wheel_SoftLockForce(282.5f, 180.f, 540, 25, 12) * 1000.f), -60, 1, "right stop halfway up its ramp");
+    Check((int)(Wheel_SoftLockForce(-282.5f, -180.f, 540, 25, 12) * 1000.f), 60, 1, "left stop is symmetric");
+    Check((int)(Wheel_SoftLockForce(295.f, 36.f, 540, 25, 12) * 1000.f), -60, 1, "low speed softens engagement");
+    Check((int)(Wheel_SoftLockForce(295.f, 180.f, 540, 25, 80) * 1000.f), -150, 1, "old high gain safely capped");
+    Check((int)(Wheel_SoftLockForce(295.f, 3.f, 540, 25, 80) * 1000.f), 0, 0, "ignore tiny velocity near rest");
+    Check((int)(Wheel_SoftLockForce(295.f, 0.f, 540, 25, 80) * 1000.f), 0, 0, "no spring at rest");
+    Check((int)(Wheel_SoftLockForce(295.f, -180.f, 540, 25, 80) * 1000.f), 0, 0, "no torque on return from right stop");
+    Check((int)(Wheel_SoftLockForce(-295.f, 180.f, 540, 25, 80) * 1000.f), 0, 0, "no torque on return from left stop");
+    Check(Wheel_ForceLevel(Wheel_MixSoftLock(-1.f, -0.15f, 295.f, 540, 25), 100, 0), -4915, 1,
+        "full wall fades out road torque and is limited to 15 percent of the SDL2 command range");
 
     for (int angle = -540; angle <= 540; angle += 5) {
         for (int speed = -720; speed <= 720; speed += 10) {
-            float power = Wheel_SoftLockForce((float)angle, (float)speed, 720, 25, 80, 80) * speed;
+            float power = Wheel_SoftLockForce((float)angle, (float)speed, 720, 25, 80) * speed;
             Check(power <= 0.f, 1, 0, "wall never accelerates measured wheel motion");
         }
     }
 
-    Check((int)(Wheel_YawCueTorque(0.6f, 0.20f, 0.20f, 15.f, 0.1f, 0.1f, 0) * 1000.f), 600, 1,
+    Check((int)(Wheel_YawCueTorque(0.6f, 0.20f, 0.20f, 15.f, 0.1f, 0.1f) * 1000.f), 600, 1,
         "matching yaw preserves base torque");
-    Check((int)(Wheel_YawCueTorque(0.6f, 0.20f, 0.02f, 15.f, 0.19f, 0.02f, 0) * 1000.f), 330, 1,
-        "front slip and yaw deficit lighten the wheel");
-    Check((int)(Wheel_YawCueTorque(0.6f, 0.20f, 0.02f, 15.f, 0.19f, 0.02f, 1) * 1000.f), 492, 1,
-        "smooth grip reduces the second understeer attenuation");
-    Check((int)(Wheel_YawCueTorque(0.6f, 0.20f, 0.02f, 15.f, 0.02f, 0.02f, 0) * 1000.f), 600, 1,
+    Check((int)(Wheel_YawCueTorque(0.6f, 0.20f, 0.02f, 15.f, 0.19f, 0.02f) * 1000.f), 492, 1,
+        "front slip with yaw deficit gently lightens the wheel");
+    Check((int)(Wheel_YawCueTorque(0.6f, 0.20f, 0.02f, 15.f, 0.02f, 0.02f) * 1000.f), 600, 1,
         "ordinary response lag without front slip is not understeer");
-    Check((int)(Wheel_YawCueTorque(0.f, -0.25f, 0.20f, 15.f, 0.02f, 0.25f, 1) * 1000.f), 200, 1,
+    Check((int)(Wheel_YawCueTorque(0.f, -0.25f, 0.20f, 15.f, 0.02f, 0.25f) * 1000.f), 200, 1,
         "left yaw cues right countersteer even after crossing center");
-    Check((int)(Wheel_YawCueTorque(0.f, 0.25f, -0.20f, 15.f, 0.02f, -0.25f, 1) * 1000.f), -200, 1,
+    Check((int)(Wheel_YawCueTorque(0.f, 0.25f, -0.20f, 15.f, 0.02f, -0.25f) * 1000.f), -200, 1,
         "right yaw cues left countersteer");
-    Check((int)(Wheel_YawCueTorque(0.f, 0.f, 0.20f, 15.f, 0.02f, 0.02f, 0) * 1000.f), 0, 0,
+    Check((int)(Wheel_YawCueTorque(0.f, 0.f, 0.20f, 15.f, 0.02f, 0.02f) * 1000.f), 0, 0,
         "no added moment without rear slip");
-    Check((int)(Wheel_YawCueTorque(0.f, 0.f, 0.20f, 2.f, 0.02f, 0.25f, 0) * 1000.f), 0, 0,
+    Check((int)(Wheel_YawCueTorque(0.f, 0.f, 0.20f, 2.f, 0.02f, 0.25f) * 1000.f), 0, 0,
         "no yaw cue at walking pace");
-    Check((int)(Wheel_YawCueTorque(0.95f, 0.f, 0.20f, 15.f, 0.02f, 0.25f, 0) * 1000.f), 1000, 0,
-        "legacy combined torque uses its hard cap");
+    Check((int)(Wheel_YawCueTorque(0.95f, 0.f, 0.20f, 15.f, 0.02f, 0.25f) * 1000.f), 1150, 1,
+        "combined torque keeps headroom until compression");
     Check((int)(Wheel_CompressRoadTorque(0.3f) * 1000.f), 300, 1, "weak forces remain linear");
     Check((int)(Wheel_CompressRoadTorque(0.401f) * 1000.f), 401, 1, "compression joins the linear slope smoothly");
     Check((int)(Wheel_CompressRoadTorque(1.f) * 1000.f), 700, 1, "former clipping point retains headroom");
@@ -97,36 +95,35 @@ int main(void) {
 
     {
         tWheel_column_moments column = { 0 };
-        Wheel_AddColumnContact(&column, 0.f, -1000.f, 3000.f, 1800.f, 0.f, 0.1f, 0, 1.f, 0);
+        Wheel_AddColumnContact(&column, 0.f, -1000.f, 3000.f, 1800.f, 0.f, 0.1f, 0);
         Check((int)column.sat, 55, 1, "pneumatic SAT restores against lateral force");
         Check((int)column.mechanical_trail, 22, 1, "mechanical trail is a separate term");
         Check((int)(column.jacking * 10.f), 54, 1, "caster jacking scales with load and steering");
-        Check((int)(Wheel_ColumnSignal(&column, 5000.f, 15.f, 1) * 1000.f), 206, 1, "four column terms share an output scale");
-        Check((int)(Wheel_ColumnSignal(&column, 5000.f, 0.f, 1) * 1000.f), 0, 0, "column is silent at rest");
+        Check((int)(Wheel_ColumnSignal(&column, 5000.f, 15.f) * 1000.f), 206, 1, "four column terms share an output scale");
+        Check((int)(Wheel_ColumnSignal(&column, 5000.f, 0.f) * 1000.f), 0, 0, "column is silent at rest");
     }
     {
         tWheel_column_moments column = { 800.f, 0.f, 0.f, 0.f };
         tWheel_column_moments sliding = { 0 };
-        Check((int)(Wheel_ColumnSignal(&column, 5000.f, 15.f, 1) * 1000.f), 2000, 1, "retain overloaded torque until output compression");
-        Check((int)(Wheel_ColumnSignal(&column, 5000.f, 15.f, 0) * 1000.f), 1000, 1, "legacy mode clips column torque");
-        Wheel_AddColumnContact(&sliding, 0.f, -1000.f, 3000.f, 1800.f, 0.226893f, 0.f, 0, 1.f, 1);
+        Check((int)(Wheel_ColumnSignal(&column, 5000.f, 15.f) * 1000.f), 2000, 1, "retain overloaded torque until output compression");
+        Wheel_AddColumnContact(&sliding, 0.f, -1000.f, 3000.f, 1800.f, 0.226893f, 0.f, 0);
         Check((int)sliding.sat, 10, 1, "smooth grip spreads pneumatic trail loss over wider slip");
     }
     {
         tWheel_column_moments column = { 0 };
-        Wheel_AddColumnContact(&column, -1000.f, -1000.f, 3000.f, 1000.f, 0.f, 0.f, 0, 1.f, 0);
+        Wheel_AddColumnContact(&column, -1000.f, -1000.f, 3000.f, 1000.f, 0.f, 0.f, 0);
         Check((int)column.sat, 22, 1, "longitudinal grip usage reduces pneumatic SAT");
-        Wheel_AddColumnContact(&column, -1000.f, 1000.f, 3000.f, 1000.f, 0.f, 0.f, 1, 1.f, 0);
+        Wheel_AddColumnContact(&column, -1000.f, 1000.f, 3000.f, 1000.f, 0.f, 0.f, 1);
         Check((int)column.scrub, 0, 0, "symmetric braking cancels scrub moments");
     }
     {
         tWheel_column_moments column = { 0 };
-        Wheel_AddColumnContact(&column, -2000.f, -1000.f, 3000.f, 3000.f, 0.3f, 0.f, 0, 1.f, 1);
-        Wheel_AddColumnContact(&column, -1000.f, -1000.f, 3000.f, 3000.f, 0.3f, 0.f, 1, 1.f, 1);
+        Wheel_AddColumnContact(&column, -2000.f, -1000.f, 3000.f, 3000.f, 0.3f, 0.f, 0);
+        Wheel_AddColumnContact(&column, -1000.f, -1000.f, 3000.f, 3000.f, 0.3f, 0.f, 1);
         Check((int)column.sat, 0, 0, "pneumatic SAT vanishes in a large slide");
         Check((int)column.mechanical_trail, 44, 1, "mechanical trail remains in a slide");
         Check((int)column.scrub, -15, 1, "asymmetric braking produces a scrub moment");
-        Wheel_AddColumnContact(&column, -1000.f, -1000.f, 0.f, 1800.f, 0.f, 0.1f, 0, 1.f, 1);
+        Wheel_AddColumnContact(&column, -1000.f, -1000.f, 0.f, 1800.f, 0.f, 0.1f, 0);
         Check((int)column.sat, 0, 0, "unloaded tyre cannot create SAT");
     }
     Check((int)(Wheel_ColumnDampingScale(0.f, 5000.f, 15.f) * 1000.f), 0, 0, "no damping when both front tyres unload");

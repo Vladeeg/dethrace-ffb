@@ -264,9 +264,8 @@ static void SDL2_OpenWheelFFB(SDL_Joystick* joystick, const char* name) {
                 LOG_WARN3("Wheel soft lock gain %d%% limited to %d%% in the software stop", gain, kWheelSoftLockMaxGain);
                 gain = kWheelSoftLockMaxGain;
             }
-            LOG_INFO("Wheel soft lock: %d degrees total, %d-degree wall, gain %d%%, damping %d%%",
-                harness_game_config.wheel_lock_degrees, harness_game_config.wheel_soft_lock_wall_degrees,
-                gain, harness_game_config.wheel_soft_lock_damping);
+            LOG_INFO("Wheel soft lock: %d degrees total, %d-degree wall, gain %d%%",
+                harness_game_config.wheel_lock_degrees, harness_game_config.wheel_soft_lock_wall_degrees, gain);
         } else {
             LOG_INFO("Wheel soft lock needs SteeringLockDegrees below RotationDegrees");
         }
@@ -320,7 +319,7 @@ static void SDL2_Harness_SetWheelTorque(float torque, float damping, int active)
         wheel_speed = SDL2_WheelSteeringSpeed(angle, now);
         if (use_soft_lock) {
             wall = Wheel_SoftLockForce(angle, wheel_speed, config->wheel_lock_degrees,
-                config->wheel_soft_lock_wall_degrees, config->wheel_soft_lock_gain, config->wheel_soft_lock_damping);
+                config->wheel_soft_lock_wall_degrees, config->wheel_soft_lock_gain);
         }
         column_damping = Wheel_ColumnDamping(wheel_speed, damping);
     } else {
