@@ -161,16 +161,31 @@ float Wheel_ColumnSignal(const tWheel_column_moments* moments, float reference_l
     return torque * SmoothRamp((speed - 2.f) / 8.f);
 }
 
-float Wheel_CompressRoadTorque(float torque) {
+float Wheel_ShapeRoadTorque(float torque, int drive_gain_percent, int linear, int* clipped) {
     const float knee = 0.4f;
     const float headroom = 1.f - knee;
-    float magnitude = (float)fabs(torque);
+    float magnitude;
+    torque *= drive_gain_percent / 100.f;
+    if (clipped != NULL) {
+        *clipped = linear && (torque < -1.f || torque > 1.f);
+    }
+    if (linear) {
+        return ClampTorque(torque);
+    }
+    magnitude = (float)fabs(torque);
     if (!(magnitude > knee)) {
         return ClampTorque(torque);
     }
     // Match the linear slope at the knee; flatten gradually rather than clipping at unity.
     magnitude = 1.f - headroom * headroom / (headroom + (magnitude - knee));
     return torque < 0.f ? -magnitude : magnitude;
+}
+
+float Wheel_FilterRoadTorque(float previous, float target, unsigned int elapsed_ms, int linear) {
+    if (linear || target == 0.f) {
+        return target;
+    }
+    return previous + (target - previous) * (elapsed_ms / (elapsed_ms + 30.f));
 }
 
 float Wheel_ColumnDampingScale(float front_load, float reference_load, float speed) {

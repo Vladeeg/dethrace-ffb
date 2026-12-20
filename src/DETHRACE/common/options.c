@@ -882,7 +882,9 @@ static void DrawWheelSettings(int choice, int mode) {
             const tWheel_setting* setting = &gWheel_settings[i];
             snprintf(value, sizeof(value), "%s", setting->label);
             TransDRPixelmapText(gBack_screen, 18 * scale, y, font, value, width);
-            if (setting->max == 1) {
+            if (strcmp(setting->ini_key, "FFBLinear") == 0) {
+                strcpy(value, gWheel_menu_values[i] ? "Linear" : "Smooth");
+            } else if (setting->max == 1) {
                 strcpy(value, gWheel_menu_values[i] ? "On" : "Off");
             } else {
                 snprintf(value, sizeof(value), "%d", gWheel_menu_values[i]);

@@ -1313,10 +1313,11 @@ void GetNetPos(tCar_spec* pCar) {
 
 static float wheel_ffb_torque;
 static float wheel_ffb_damping;
+static int wheel_ffb_road_clipped;
 
 static void LogWheelTorques(br_scalar speed, br_scalar steer, const br_scalar slip[2], const br_scalar lateral_force[2],
     float yaw_rate, float rear_slip, float torque,
-    const tWheel_column_moments* column, float column_base, float column_damping, float pre_limit_torque) {
+    const tWheel_column_moments* column, float column_base, float column_damping, float pre_limit_torque, int road_clipped) {
     static FILE* log;
     static int tried_open;
 
@@ -1334,18 +1335,19 @@ static void LogWheelTorques(br_scalar speed, br_scalar steer, const br_scalar sl
         fputs("time_ms,forward_speed,steer_deg_left_positive,slip_fl_deg,slip_fr_deg,lateral_fl,lateral_fr,"
             "yaw_rad_s,slip_rear_deg,torque,"
             "steer_axis_sat,steer_axis_mechanical,steer_axis_jacking,steer_axis_scrub,column_base,column_damping_scale,"
-            "steering_raw,steering_center,steering_input,steering_axis_active,steering_damage,game_ticks_ms,pre_limit_torque\n", log);
+            "steering_raw,steering_center,steering_input,steering_axis_active,steering_damage,game_ticks_ms,pre_limit_torque,drive_gain,ffb_response,road_clipped\n", log);
     }
     if (log != NULL) {
         fprintf(log, "%lu,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.4f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f"
-                     ",%d,%d,%d,%d,%d,%lu,%.6f\n",
+                     ",%d,%d,%d,%d,%d,%lu,%.6f,%d,%s,%d\n",
             (unsigned long)gLast_mechanics_time, speed, BrRadianToDegree(steer),
             BrRadianToDegree(slip[0]), BrRadianToDegree(slip[1]), lateral_force[0], lateral_force[1],
             yaw_rate, BrRadianToDegree(rear_slip), torque,
             column->sat, column->mechanical_trail, column->jacking, column->scrub, column_base, column_damping,
             gWheel_steering_raw, harness_game_config.wheel_steering_center, gWheel_steering_input, gWheel_steering_active,
             gProgram_state.current_car.damage_units[eDamage_steering].damage_level,
-            (unsigned long)gHarness_platform.GetTicks(), pre_limit_torque);
+            (unsigned long)gHarness_platform.GetTicks(), pre_limit_torque, harness_game_config.wheel_ffb_drive_gain,
+            harness_game_config.wheel_ffb_linear ? "linear" : "smooth", road_clipped);
     }
 }
 
@@ -1369,6 +1371,7 @@ static float CalculateWheelColumnTorque(tCar_spec* car, br_vector3* right_on_roa
     tWheel_column_moments column = { 0 };
     float column_base;
     float pre_limit_torque;
+    int road_clipped;
     int n;
 
     BrVector3Cross(&road_forward, &car->road_normal, right_on_road);
@@ -1414,10 +1417,11 @@ static float CalculateWheelColumnTorque(tCar_spec* car, br_vector3* right_on_roa
             forward_speed, 0.5f * ((float)fabs(slip[0]) + (float)fabs(slip[1])), rear_slip);
     }
     pre_limit_torque = torque;
-    torque = Wheel_CompressRoadTorque(torque);
+    torque = Wheel_ShapeRoadTorque(torque, harness_game_config.wheel_ffb_drive_gain, harness_game_config.wheel_ffb_linear, &road_clipped);
+    wheel_ffb_road_clipped |= road_clipped;
     if (harness_game_config.wheel_ffb_telemetry) {
         LogWheelTorques(forward_speed, (br_scalar)atan(tangent), slip, lateral_force, yaw_rate,
-            rear_slip, torque, &column, column_base, wheel_ffb_damping, pre_limit_torque);
+            rear_slip, torque, &column, column_base, wheel_ffb_damping, pre_limit_torque, road_clipped);
     }
     return torque;
 }
@@ -1425,8 +1429,9 @@ static float CalculateWheelColumnTorque(tCar_spec* car, br_vector3* right_on_roa
 void StopCarWheelFFB(void) {
     wheel_ffb_torque = 0.f;
     wheel_ffb_damping = 0.f;
+    wheel_ffb_road_clipped = 0;
     if (gHarness_platform.SetWheelTorque != NULL) {
-        gHarness_platform.SetWheelTorque(0.f, 0.f, 0);
+        gHarness_platform.SetWheelTorque(0.f, 0.f, 0, 0);
     }
 }
 
@@ -1436,7 +1441,7 @@ void UpdateCarWheelFFB(void) {
         || gRace_finished || gRecover_car || gEntering_message || car->knackered || car->disabled) {
         StopCarWheelFFB();
     } else if (gHarness_platform.SetWheelTorque != NULL) {
-        gHarness_platform.SetWheelTorque(wheel_ffb_torque, wheel_ffb_damping, 1);
+        gHarness_platform.SetWheelTorque(wheel_ffb_torque, wheel_ffb_damping, wheel_ffb_road_clipped, 1);
     }
 }
 
@@ -1493,6 +1498,7 @@ void ApplyPhysicsToCars(tU32 last_frame_time, tU32 pTime_difference) {
 #endif
 
     gMechanics_time_sync = pTime_difference - (gLast_mechanics_time - last_frame_time);
+    wheel_ffb_road_clipped = 0;
     while (gLast_mechanics_time < frame_end_time && step_number < PHYSICS_STEP_COUNT) {
         // No front tyre force if the local car is airborne or skipped in this physics step.
         wheel_ffb_torque = 0.f;

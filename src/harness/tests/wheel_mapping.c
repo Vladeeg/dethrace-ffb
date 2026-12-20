@@ -87,11 +87,25 @@ int main(void) {
         "no yaw cue at walking pace");
     Check((int)(Wheel_YawCueTorque(0.95f, 0.f, 0.20f, 15.f, 0.02f, 0.25f) * 1000.f), 1150, 1,
         "combined torque keeps headroom until compression");
-    Check((int)(Wheel_CompressRoadTorque(0.3f) * 1000.f), 300, 1, "weak forces remain linear");
-    Check((int)(Wheel_CompressRoadTorque(0.401f) * 1000.f), 401, 1, "compression joins the linear slope smoothly");
-    Check((int)(Wheel_CompressRoadTorque(1.f) * 1000.f), 700, 1, "former clipping point retains headroom");
-    Check((int)(Wheel_CompressRoadTorque(2.f) * 1000.f), 836, 1, "peak compression does not make a plateau");
-    Check((int)(Wheel_CompressRoadTorque(-2.f) * 1000.f), -836, 1, "peak compression is symmetric");
+    Check((int)(Wheel_ShapeRoadTorque(0.3f, 100, 0, NULL) * 1000.f), 300, 1, "weak forces remain linear in Smooth");
+    Check((int)(Wheel_ShapeRoadTorque(0.401f, 100, 0, NULL) * 1000.f), 401, 1, "compression joins the linear slope smoothly");
+    Check((int)(Wheel_ShapeRoadTorque(1.f, 100, 0, NULL) * 1000.f), 700, 1, "former clipping point retains headroom");
+    Check((int)(Wheel_ShapeRoadTorque(2.f, 100, 0, NULL) * 1000.f), 836, 1, "peak compression does not make a plateau");
+    Check((int)(Wheel_ShapeRoadTorque(-2.f, 100, 0, NULL) * 1000.f), -836, 1, "peak compression is symmetric");
+    Check((int)(Wheel_ShapeRoadTorque(0.5f, 200, 0, NULL) * 1000.f), 700, 1, "drive gain acts before soft compression");
+    Check((int)(Wheel_ShapeRoadTorque(0.4f, 150, 1, NULL) * 1000.f), 600, 1, "Linear scales without compression below saturation");
+    {
+        int clipped;
+        Check((int)(Wheel_ShapeRoadTorque(-0.6f, 200, 1, &clipped) * 1000.f), -1000, 0, "Linear clips only after drive gain");
+        Check(clipped, 1, 0, "notify the meter before output attenuation");
+        Check((int)(Wheel_ShapeRoadTorque(0.5f, 200, 1, &clipped) * 1000.f), 1000, 0, "Linear reaches its limit exactly");
+        Check(clipped, 0, 0, "exact full-scale value was not clipped");
+        Check((int)(Wheel_ShapeRoadTorque(2.f, 100, 0, &clipped) * 1000.f), 836, 1, "Smooth compresses overloads");
+        Check(clipped, 0, 0, "soft compression is not hard clipping");
+    }
+    Check((int)(Wheel_FilterRoadTorque(0.f, 0.8f, 30, 0) * 1000.f), 400, 1, "Smooth retains the existing road filter");
+    Check((int)(Wheel_FilterRoadTorque(0.8f, -0.4f, 1, 1) * 1000.f), -400, 1, "Linear bypasses the road filter");
+    Check((int)(Wheel_FilterRoadTorque(0.8f, 0.f, 30, 0) * 1000.f), 0, 0, "Smooth still releases at zero target");
 
     {
         tWheel_column_moments column = { 0 };
