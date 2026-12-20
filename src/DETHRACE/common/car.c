@@ -16,6 +16,7 @@
 #include "graphics.h"
 #include "harness/config.h"
 #include "harness/hooks.h"
+#include "harness/os.h"
 #include "harness/trace.h"
 #include "netgame.h"
 #include "network.h"
@@ -35,7 +36,9 @@
 #include "utility.h"
 #include "world.h"
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 // GLOBAL: CARM95 0x00514cb0
 int gDoing_physics = 0;
@@ -924,6 +927,11 @@ void ControlOurCar(tU32 pTime_difference) {
                 if (time < car->end_steering_damage_effect || car->damage_units[eDamage_steering].damage_level == 99) {
                     car->keys.left = car->false_key_left;
                     car->keys.right = car->false_key_right;
+                    if (gWheel_steering_active) {
+                        gWheel_steering_active = 0;
+                        car->joystick.left = -1;
+                        car->joystick.right = -1;
+                    }
                 } else {
                     car->end_steering_damage_effect = 0;
                 }
@@ -956,7 +964,13 @@ void ControlOurCar(tU32 pTime_difference) {
                 }
             }
         }
-        ControlCar[gControl__car](car, pTime_difference / 1000.0f);
+        if (gWheel_steering_active) {
+            // An absolute steering position, not the legacy joystick's squared response.
+            car->turn_speed = 0.f;
+            car->curvature = (car->joystick.left - car->joystick.right) / 65535.f * car->maxcurve;
+        } else {
+            ControlCar[gControl__car](car, pTime_difference / 1000.0f);
+        }
         RememberSafePosition(car, pTime_difference);
         if (gCamera_reset) {
             BrVector3SetFloat(&minus_k, 0.0f, 0.0f, -1.0f);
@@ -966,18 +980,23 @@ void ControlOurCar(tU32 pTime_difference) {
     }
 }
 
+static int TractionControlAllowed(const tCar_spec* car) {
+    // Keep AI cars and network simulation on the original handling rules.
+    return harness_game_config.traction_control || gNet_mode != eNet_mode_none || car != &gProgram_state.current_car;
+}
+
 // IDA: void __usercall CalcEngineForce(tCar_spec *c@<EAX>, br_scalar dt)
 // FUNCTION: CARM95 0x00477433
 void CalcEngineForce(tCar_spec* c, br_scalar dt) {
     br_scalar torque;
     br_scalar ts;
     br_scalar ts2;
-    br_scalar brake_temp;
     int sign;
     tS32 temp_for_swap;
+    float clutch = c == &gProgram_state.current_car ? gWheel_clutch : 0.f;
 
     c->acc_force = 0.0f;
-    if (c->revs == 0.0f) {
+    if (c->revs == 0.0f && clutch == 0.f) {
         c->gear = 0;
     }
 
@@ -1003,7 +1022,7 @@ void CalcEngineForce(tCar_spec* c, br_scalar dt) {
     }
     c->torque = -(c->revs * c->revs / 100000000.0f) - 0.2;
     if (c->keys.acc || c->joystick.acc >= 0) {
-        if (fabs(c->curvature) > c->maxcurve / 2.0f && c->gear < 2 && c->gear && c->traction_control) {
+        if (fabs(c->curvature) > c->maxcurve / 2.0f && c->gear < 2 && c->gear && c->traction_control && TractionControlAllowed(c)) {
             ts = 0.7f;
         } else if (c->joystick.acc >= 0) {
             ts = c->joystick.acc / 54613.0;
@@ -1020,11 +1039,9 @@ void CalcEngineForce(tCar_spec* c, br_scalar dt) {
         c->traction_control = 1;
     }
     if (c->keys.dec || (c->keys.acc && !c->gear) || c->joystick.dec > 0 || (c->joystick.acc > 0 && !c->gear)) {
-        if (c->joystick.dec > 0) {
-            brake_temp = (double)(c->joystick.dec / 0x10000) * c->brake_increase;
-            c->brake_force = brake_temp + c->initial_brake;
-        }
-        if (c->brake_force == 0.0f) {
+        if (c->joystick.dec > 0 && !c->keys.dec) {
+            c->brake_force = (c->joystick.dec / 65535.f) * (c->initial_brake + c->brake_increase);
+        } else if (c->brake_force == 0.0f) {
             c->brake_force = c->initial_brake;
         } else {
             c->brake_force += c->brake_increase * dt;
@@ -1045,12 +1062,18 @@ void CalcEngineForce(tCar_spec* c, br_scalar dt) {
         sign = -1;
     }
     if (c->brake_force != 0.0f) {
-        c->revs = c->target_revs;
+        if (clutch == 0.f) {
+            c->revs = c->target_revs;
+        } else {
+            c->revs += (c->target_revs - c->revs) * (1.f - clutch);
+        }
     } else if (c->revs - 1.0f > c->target_revs || c->revs + 1.0f < c->target_revs) {
         ts = (c->torque * dt / 0.0002) + (c->revs - c->target_revs);
         ts2 = (1.0 / (c->speed_revs_ratio * c->M) / (float)c->gear + 1.0 / (c->force_torque_ratio * 0.0002) * (double)c->gear) * dt;
         c->acc_force += ts / ts2;
     }
+    // Brakes still reach the tyres, but the open clutch cannot transmit engine force.
+    c->acc_force *= 1.f - clutch;
     return;
 }
 
@@ -1288,6 +1311,127 @@ void GetNetPos(tCar_spec* pCar) {
     pCar->last_car_car_collision = pCar->message.cc_coll_time;
 }
 
+static float wheel_ffb_torque;
+static float wheel_ffb_damping;
+
+static void LogWheelTorques(br_scalar speed, br_scalar steer, const br_scalar slip[2], const br_scalar lateral_force[2],
+    float yaw_rate, float rear_slip, float torque,
+    const tWheel_column_moments* column, float column_base, float column_damping) {
+    static FILE* log;
+    static int tried_open;
+
+    if (!tried_open) {
+        char path[MAX_PATH + sizeof("wheel-ffb.csv")];
+        tried_open = 1;
+        if (OS_GetPrefPath(path, "dethrace") == 0) {
+            strcat(path, "wheel-ffb.csv");
+            log = fopen(path, "w");
+        }
+        if (log == NULL) {
+            LOG_WARN("Could not open wheel-ffb.csv in the preferences directory");
+            return;
+        }
+        fputs("time_ms,forward_speed,steer_deg_left_positive,slip_fl_deg,slip_fr_deg,lateral_fl,lateral_fr,"
+            "yaw_rad_s,slip_rear_deg,torque,"
+            "steer_axis_sat,steer_axis_mechanical,steer_axis_jacking,steer_axis_scrub,column_base,column_damping_scale\n", log);
+    }
+    if (log != NULL) {
+        fprintf(log, "%lu,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.4f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f\n",
+            (unsigned long)gLast_mechanics_time, speed, BrRadianToDegree(steer),
+            BrRadianToDegree(slip[0]), BrRadianToDegree(slip[1]), lateral_force[0], lateral_force[1],
+            yaw_rate, BrRadianToDegree(rear_slip), torque,
+            column->sat, column->mechanical_trail, column->jacking, column->scrub, column_base, column_damping);
+    }
+}
+
+static float CalculateWheelColumnTorque(tCar_spec* car, br_vector3* right_on_road, br_vector3* front_force,
+    const br_scalar force[4], const br_scalar front_load[2], const br_scalar front_grip[2],
+    float forward_speed, float reference_load) {
+    br_vector3 road_forward;
+    br_vector3 tire_forward;
+    br_vector3 tire_right;
+    br_vector3 v;
+    br_scalar slip[2];
+    br_scalar lateral_force[2];
+    // Use the same bicycle-model steering angle as the game, positive to the left.
+    br_scalar wheelbase = car->wpos[0].v[2] - car->wpos[2].v[2];
+    br_scalar tangent = wheelbase * car->curvature;
+    br_scalar cosine = 1.f / BR_SQRT(1.f + tangent * tangent);
+    br_scalar sine = tangent * cosine;
+    float torque;
+    float yaw_rate;
+    float rear_slip = 0.f;
+    tWheel_column_moments column = { 0 };
+    float column_base;
+    int n;
+
+    BrVector3Cross(&road_forward, &car->road_normal, right_on_road);
+    BrVector3Scale(&tire_forward, &road_forward, cosine);
+    BrVector3Scale(&v, right_on_road, sine);
+    BrVector3Sub(&tire_forward, &tire_forward, &v);
+    BrVector3Scale(&tire_right, right_on_road, cosine);
+    BrVector3Scale(&v, &road_forward, sine);
+    BrVector3Accumulate(&tire_right, &v);
+
+    for (n = 0; n < 2; ++n) {
+        int wheel = n + 2; // front left, front right
+        br_vector3 offset;
+        float longitudinal_force;
+        BrVector3Sub(&offset, &car->wpos[wheel], &car->cmpos);
+        offset.v[1] -= car->oldd[wheel];
+        BrVector3Cross(&v, &car->omega, &offset);
+        BrVector3Accumulate(&v, &car->velocity_car_space);
+        slip[n] = (br_scalar)atan2(BrVector3Dot(&v, &tire_right), BrVector3Dot(&v, &tire_forward));
+        // Repurpose the actual delivered force, including load transfer and grip clipping.
+        lateral_force[n] = BrVector3Dot(front_force, &tire_right) * force[wheel];
+        longitudinal_force = BrVector3Dot(front_force, &tire_forward) * force[wheel];
+        Wheel_AddColumnContact(&column, longitudinal_force, lateral_force[n], front_load[n], front_grip[n],
+            slip[n], sine, n == 1, Wheel_SmallSlipScale(slip[n], harness_game_config.wheel_ffb_small_slip_gain));
+    }
+    column_base = Wheel_ColumnSignal(&column, reference_load, forward_speed);
+    wheel_ffb_damping = Wheel_ColumnDampingScale(front_load[0] + front_load[1], reference_load, forward_speed);
+    torque = column_base;
+    yaw_rate = BrVector3Dot(&car->omega, &car->road_normal);
+    if (car->oldd[0] < car->susp_height[0] || car->oldd[1] < car->susp_height[0]) {
+        br_vector3 rear_offset;
+        BrVector3Add(&rear_offset, &car->wpos[0], &car->wpos[1]);
+        BrVector3Scale(&rear_offset, &rear_offset, 0.5f);
+        rear_offset.v[1] -= 0.5f * (car->oldd[0] + car->oldd[1]);
+        BrVector3Sub(&rear_offset, &rear_offset, &car->cmpos);
+        BrVector3Cross(&v, &car->omega, &rear_offset);
+        BrVector3Accumulate(&v, &car->velocity_car_space);
+        rear_slip = (float)atan2(BrVector3Dot(&v, right_on_road), BrVector3Dot(&v, &road_forward));
+    }
+    if (forward_speed > 3.f && (car->oldd[2] < car->susp_height[1] || car->oldd[3] < car->susp_height[1])) {
+        // Infer equivalent steering from actual yaw per unit forward speed.
+        torque = Wheel_YawCueTorque(torque, tangent, wheelbase * yaw_rate / forward_speed,
+            forward_speed, 0.5f * ((float)fabs(slip[0]) + (float)fabs(slip[1])), rear_slip);
+    }
+    if (harness_game_config.wheel_ffb_telemetry) {
+        LogWheelTorques(forward_speed, (br_scalar)atan(tangent), slip, lateral_force, yaw_rate,
+            rear_slip, torque, &column, column_base, wheel_ffb_damping);
+    }
+    return torque;
+}
+
+void StopCarWheelFFB(void) {
+    wheel_ffb_torque = 0.f;
+    wheel_ffb_damping = 0.f;
+    if (gHarness_platform.SetWheelTorque != NULL) {
+        gHarness_platform.SetWheelTorque(0.f, 0.f, 0);
+    }
+}
+
+void UpdateCarWheelFFB(void) {
+    const tCar_spec* car = &gProgram_state.current_car;
+    if (!gWheel_steering_active || gCar_flying || gFreeze_mechanics || gCountdown || gWait_for_it
+        || gRace_finished || gRecover_car || gEntering_message || car->knackered || car->disabled) {
+        StopCarWheelFFB();
+    } else if (gHarness_platform.SetWheelTorque != NULL) {
+        gHarness_platform.SetWheelTorque(wheel_ffb_torque, wheel_ffb_damping, 1);
+    }
+}
+
 // IDA: void __usercall ApplyPhysicsToCars(tU32 last_frame_time@<EAX>, tU32 pTime_difference@<EDX>)
 // FUNCTION: CARM95 0x0047839b
 void ApplyPhysicsToCars(tU32 last_frame_time, tU32 pTime_difference) {
@@ -1342,6 +1486,9 @@ void ApplyPhysicsToCars(tU32 last_frame_time, tU32 pTime_difference) {
 
     gMechanics_time_sync = pTime_difference - (gLast_mechanics_time - last_frame_time);
     while (gLast_mechanics_time < frame_end_time && step_number < PHYSICS_STEP_COUNT) {
+        // No front tyre force if the local car is airborne or skipped in this physics step.
+        wheel_ffb_torque = 0.f;
+        wheel_ffb_damping = 0.f;
         step_number++;
         ResetOldmat();
         BrVector3Copy(&gProgram_state.current_car.old_v, &gProgram_state.current_car.v);
@@ -2055,7 +2202,8 @@ void SteeringSelfCentre(tCar_spec* c, br_scalar dt, br_vector3* n) {
     if (-c->maxcurve > c->curvature) {
         c->curvature = -c->maxcurve;
     }
-    if (c->keys.left || c->joystick.left > 0 || c->keys.right || c->joystick.right > 0 || c->keys.holdw) {
+    if ((c == &gProgram_state.current_car && gWheel_steering_active)
+        || c->keys.left || c->joystick.left > 0 || c->keys.right || c->joystick.right > 0 || c->keys.holdw) {
         return;
     }
     if (c->susp_height[1] <= c->oldd[2]) {
@@ -2244,6 +2392,10 @@ void CalcForce(tCar_spec* c, br_scalar dt) {
     tDamage_type dam;
     br_scalar v;
     tSpecial_volume* vol;
+    br_scalar front_load[2];
+    br_scalar front_grip[2];
+    int traction_control_allowed = TractionControlAllowed(c);
+    float handbrake = c == &gProgram_state.current_car ? gWheel_handbrake : 0.f;
 
     normnum = 0;
     t.v[0] = 0.0f;
@@ -2414,10 +2566,16 @@ void CalcForce(tCar_spec* c, br_scalar dt) {
         }
         max_retardation -= ts2 + front_retardation;
         fbk += -ts2;
-        if (c->keys.brake && c->damage_units[eDamage_lr_brake].damage_level < HANDBRAKE_FAIL_DAMAGE
-            && c->damage_units[eDamage_rr_brake].damage_level < HANDBRAKE_FAIL_DAMAGE) {
-            fbk += -max_retardation;
+        if (c->damage_units[eDamage_lr_brake].damage_level >= HANDBRAKE_FAIL_DAMAGE
+            || c->damage_units[eDamage_rr_brake].damage_level >= HANDBRAKE_FAIL_DAMAGE) {
+            handbrake = 0.f;
+        } else if (c->keys.brake) {
+            handbrake = 0.f;
+            fbk -= max_retardation;
             c->gear = 0;
+        } else if (handbrake > 0.f) {
+            // Blend from drive force to rear braking without switching the gearbox to neutral.
+            fbk -= (c->acc_force + max_retardation) * handbrake;
         }
         fbk = fbk / c->friction_elipticity;
         modf = BR_LENGTH2(fbi, fbk) / 2;
@@ -2442,7 +2600,9 @@ void CalcForce(tCar_spec* c, br_scalar dt) {
         maxfl = ((ts * BR_SQRT(force[0])) * (friction_number * rl_oil_factor)) * mat_list[c->material_index[0]].tyre_road_friction;
         maxfr = ((ts * BR_SQRT(force[1])) * (friction_number * rr_oil_factor)) * mat_list[c->material_index[1]].tyre_road_friction;
         c->max_force_rear = maxfl + maxfr;
-        if (rl_oil_factor == 1.0f && rr_oil_factor == 1.0f && c->traction_control && 2 * modf > c->max_force_rear && c->acc_force > 0 && (c->driver < eDriver_net_human || (c->target_revs > 1000 && c->gear > 0))) {
+        if (traction_control_allowed && rl_oil_factor == 1.0f && rr_oil_factor == 1.0f && c->traction_control
+            && handbrake == 0.f && 2 * modf > c->max_force_rear && c->acc_force > 0
+            && (c->driver < eDriver_net_human || (c->target_revs > 1000 && c->gear > 0))) {
             ts2 = fbk;
             ts3 = (BR_SQR(ts2) > 4 * BR_SQR(modf)) ? 0 : BR_SQRT(4 * (BR_SQR(modf)) - BR_SQR(ts2));
             if (ts3 < c->max_force_rear) {
@@ -2456,7 +2616,9 @@ void CalcForce(tCar_spec* c, br_scalar dt) {
             }
             fbk = fbk - ts2;
             modf = BR_LENGTH2(fbi, fbk) / 2;
-        } else if ((c->driver >= eDriver_net_human) && c->gear > 0 && c->revs > c->target_revs && !c->traction_control) {
+        } else if (traction_control_allowed && c->driver >= eDriver_net_human && c->gear > 0
+            && c->revs > c->target_revs && !c->traction_control) {
+            // The legacy temporary override also induces wheelspin. Do not force it when TC is disabled in the INI.
             if (!c->keys.change_down) {
                 c->traction_control = 1;
             }
@@ -2556,7 +2718,8 @@ void CalcForce(tCar_spec* c, br_scalar dt) {
             }
             break;
         }
-        if (c->wheel_slip && (c->curvature * c->turn_speed) > 0 && BR_ABS(fbi) > 0.01f && (c->curvature * fbi) < 0 && !c->keys.brake && !c->keys.change_down) {
+        if (c->wheel_slip && (c->curvature * c->turn_speed) > 0 && BR_ABS(fbi) > 0.01f && (c->curvature * fbi) < 0
+            && !c->keys.brake && handbrake == 0.f && !c->keys.change_down) {
             c->turn_speed = 0;
         }
         modf = BR_LENGTH2(ffi, ffk) / 2;
@@ -2567,6 +2730,11 @@ void CalcForce(tCar_spec* c, br_scalar dt) {
         maxfl = ((c->mu[1] * BR_SQRT(force[2])) * (friction_number * fl_oil_factor)) * mat_list[c->material_index[2]].tyre_road_friction;
         maxfr = ((c->mu[1] * BR_SQRT(force[3])) * (friction_number * fr_oil_factor)) * mat_list[c->material_index[3]].tyre_road_friction;
         c->max_force_front = maxfl + maxfr;
+        // The solver reuses force[] for tangential force below. Keep the suspension loads for FFB.
+        front_load[0] = force[2];
+        front_load[1] = force[3];
+        front_grip[0] = maxfl;
+        front_grip[1] = maxfr;
         force[2] = modf;
         force[3] = modf;
         switch ((force[2] > maxfl) + ((force[3] > maxfr) << 1)) {
@@ -2630,6 +2798,12 @@ void CalcForce(tCar_spec* c, br_scalar dt) {
         BrVector3Scale(&ff, &a, ffk);
         BrVector3Scale(&tv, &rightplane, ffi);
         BrVector3Accumulate(&ff, &tv);
+        if (c == &gProgram_state.current_car && gWheel_steering_active && harness_game_config.wheel_ffb_enabled) {
+            float reference_load = 0.5f * c->M * GRAVITY;
+            float forward_speed = -vplane.v[2];
+            wheel_ffb_torque = CalculateWheelColumnTorque(c, &rightplane, &ff, force, front_load, front_grip,
+                forward_speed, reference_load);
+        }
         BrVector3Copy(&a, &c->wpos[0]);
         a.v[1] -= c->oldd[0];
         BrVector3Sub(&a, &a, &c->cmpos);
@@ -2700,6 +2874,7 @@ void DoRevs(tCar_spec* c, br_scalar dt) {
     br_scalar wheel_spin_force;
     br_scalar ts;
     int revs_increase;
+    float clutch = c == &gProgram_state.current_car ? gWheel_clutch : 0.f;
 
     ts = -BrVector3Dot((br_vector3*)c->car_master_actor->t.t.mat.m[2], &c->v);
 
@@ -2716,7 +2891,8 @@ void DoRevs(tCar_spec* c, br_scalar dt) {
         if (!c->number_of_wheels_on_ground) {
             wheel_spin_force = c->force_torque_ratio * c->torque;
         } else {
-            wheel_spin_force = c->force_torque_ratio * c->torque - (double)c->gear * c->acc_force;
+            // Only the engaged part of the clutch sees the road's reaction torque.
+            wheel_spin_force = c->force_torque_ratio * c->torque - (double)c->gear * c->acc_force * (1.f - clutch);
         }
         if (!c->gear) {
             if (c->revs > 1000.0f && !c->keys.brake && (c->keys.acc || c->joystick.acc > 0) && !gCountdown) {
@@ -2734,22 +2910,23 @@ void DoRevs(tCar_spec* c, br_scalar dt) {
         }
         c->revs = wheel_spin_force / c->force_torque_ratio * dt / 0.0002 + c->revs;
 
-        if (c->traction_control && wheel_spin_force > 0.0f) {
+        if (c->traction_control && clutch == 0.f && wheel_spin_force > 0.0f && TractionControlAllowed(c)) {
             if (c->revs > c->target_revs && c->gear && c->target_revs > 1000.0f) {
                 c->revs = c->target_revs;
             }
         }
-        if (c->revs <= 0.0f) {
-            c->revs = 0.0f;
+        if (c->revs < clutch * 750.f) {
+            // Dethrace has no idle governor; keep the decoupled engine idling.
+            c->revs = clutch * 750.f;
         }
     }
-    if ((c->wheel_slip & 2) == 0 && c->target_revs > 6000.0f && c->revs > 6000.0f && c->gear < c->max_gear && c->gear > 0 && !c->just_changed_gear) {
+    if (clutch == 0.f && (c->wheel_slip & 2) == 0 && c->target_revs > 6000.0f && c->revs > 6000.0f && c->gear < c->max_gear && c->gear > 0 && !c->just_changed_gear) {
         c->gear++;
     }
     if (c->gear > 1 && c->target_revs < 3000.0f && !c->just_changed_gear) {
         c->gear--;
     }
-    if (c->revs < 200.0f && c->target_revs < 200.0f && c->gear <= 1 && !c->keys.acc && c->joystick.acc <= 0 && !c->just_changed_gear) {
+    if (clutch == 0.f && c->revs < 200.0f && c->target_revs < 200.0f && c->gear <= 1 && !c->keys.acc && c->joystick.acc <= 0 && !c->just_changed_gear) {
         c->gear = 0;
     }
     if (c->just_changed_gear && c->revs < 6000.0f && c->revs > 200.0f && (c->gear < 2 || c->revs >= 3000.0f)) {
@@ -4514,6 +4691,10 @@ void MungeCarGraphics(tU32 pFrame_period) {
                         * (double)the_car->gear
                         / the_car->driven_wheels_circum
                         * (double)gFrame_period);
+                    if (!gAction_replay_mode && the_car == &gProgram_state.current_car && gWheel_clutch > 0.f) {
+                        br_scalar rolling_speed = -(the_car->speedo_speed / the_car->driven_wheels_circum * (float)gFrame_period);
+                        wheel_speed += (rolling_speed - wheel_speed) * gWheel_clutch;
+                    }
                 } else if (the_car->keys.brake) {
                     wheel_speed = 0.0;
                 } else {

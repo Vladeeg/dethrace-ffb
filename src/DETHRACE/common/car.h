@@ -137,6 +137,9 @@ void GetNonCars(void);
 
 void GetNetPos(tCar_spec* pCar);
 
+void StopCarWheelFFB(void);
+void UpdateCarWheelFFB(void);
+
 void ApplyPhysicsToCars(tU32 last_frame_time, tU32 pTime_difference);
 
 void MungeSpecialVolume(tCollision_info* pCar);

@@ -194,6 +194,10 @@ void CheckKevKeys(void);
 
 void BrakeInstantly(void);
 
+extern int gWheel_steering_active;
+extern float gWheel_handbrake;
+extern float gWheel_clutch;
+
 void PollCarControls(tU32 pTime_difference);
 
 void PollCameraControls(tU32 pTime_difference);

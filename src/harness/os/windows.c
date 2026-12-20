@@ -435,6 +435,10 @@ int OS_GetPrefPath(char* dest, char* app) {
     return 0;
 }
 
+int OS_ReplaceFile(const char* source, const char* destination) {
+    return MoveFileExA(source, destination, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+}
+
 int OS_GetAdapterAddress(char* name, void* pSockaddr_in) {
     DWORD ret, bufLen = 15000;
     IP_ADAPTER_ADDRESSES* adapter_addrs = (IP_ADAPTER_ADDRESSES*)malloc(bufLen);

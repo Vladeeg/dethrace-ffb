@@ -61,6 +61,46 @@ tHarness_platform gHarness_platform;
 
 static int Harness_ProcessCommandLine(int* argc, char* argv[]);
 static int Harness_ProcessIniFile(void);
+static void LoadWheelMenuSettings(void);
+static void ValidateWheelAxes(void);
+
+static const char* const wheel_control_names[eWheel_control_count] = { "Steering", "Throttle", "Brake", "Handbrake", "Clutch" };
+
+const tWheel_button_action gWheel_button_actions[kWheelButtonCount] = {
+    { "Accelerate", "Accelerate", 48 },
+    { "Brake / reverse", "BrakeReverse", 49 },
+    { "Turn left", "TurnLeft", 46 },
+    { "Turn right", "TurnRight", 47 },
+    { "Handbrake", "Handbrake", 53 },
+    { "Wheelspin / downshift", "Wheelspin", 55 },
+    { "Horn", "Horn", 58 },
+    { "Repair", "Repair", KEYMAP_REPAIR },
+    { "Recover", "Recover", KEYMAP_RECOVERY },
+    { "Pause / back", "Pause", KEYMAP_ESCAPE },
+    { "Action replay", "Replay", KEYMAP_REPLAYMODE },
+    { "Cockpit view", "Cockpit", KEYMAP_COCKPIT },
+    { "Look left", "LookLeft", KEYMAP_LOOK_LEFT },
+    { "Look forward", "LookForward", KEYMAP_LOOK_FORWARD },
+    { "Look right", "LookRight", KEYMAP_LOOK_RIGHT },
+    { "Mirror", "Mirror", KEYMAP_MIRROR },
+    { "Pratcam", "Pratcam", KEYMAP_PRATCAM },
+    { "Map", "Map", KEYMAP_MAP },
+    { "Buy armour", "BuyArmour", KEYMAP_BUY_ARMOUR },
+    { "Buy power", "BuyPower", KEYMAP_BUY_POWER },
+    { "Buy offence", "BuyOffence", KEYMAP_BUY_OFFENSE },
+    { "View network player", "ViewNetPlayer", KEYMAP_VIEW_NETPLAYER },
+    { "Network chat", "Chat", KEYMAP_SEND_MESSAGE },
+    { "Sound", "Sound", KEYMAP_SOUND },
+    { "Pedestrian mode", "Pedestrians", KEYMAP_PEDESTRIANS },
+    { "Info", "Info", KEYMAP_INFO },
+    { "Checkpoint arrow", "Arrow", KEYMAP_ARROW },
+    { "Smaller screen", "ScreenSmaller", KEYMAP_SCREEN_SMALLER },
+    { "Larger screen", "ScreenLarger", KEYMAP_SCREEN_LARGER },
+    { "Save game", "SaveGame", KEYMAP_SAVE },
+    { "Load game", "LoadGame", KEYMAP_LOAD },
+};
+static unsigned int wheel_binding_overrides;
+static int wheel_enabled_in_ini;
 
 static int Harness_InitPlatform(void) {
     int required_caps = 0;
@@ -259,6 +299,7 @@ void Harness_DetectAndSetWorkingDirectory(char* argv0) {
 }
 
 int Harness_Init(int* argc, char* argv[]) {
+    int axis;
 
     printf("Dethrace version: %s\n", DETHRACE_VERSION);
 
@@ -270,6 +311,7 @@ int Harness_Init(int* argc, char* argv[]) {
     // this setting runs physics every frame, smoothing movement out.
     // disabled by default for now until we are happy it doesn't cause other issues
     harness_game_config.physics_per_frame = 0;
+    harness_game_config.traction_control = 1;
     // limit to 60 fps by default
     harness_game_config.fps = 60;
     // do not freeze timer
@@ -286,6 +328,21 @@ int Harness_Init(int* argc, char* argv[]) {
     harness_game_config.gore_check = 0;
     // Disable "Sound Options" menu
     harness_game_config.sound_options = 0;
+    harness_game_config.wheel_rotation_degrees = 900;
+    harness_game_config.wheel_lock_degrees = 540;
+    harness_game_config.wheel_ffb_gain = 10;
+    harness_game_config.wheel_ffb_small_slip_gain = 55;
+    harness_game_config.wheel_soft_lock_gain = 12;
+    harness_game_config.wheel_soft_lock_wall_degrees = 25;
+    harness_game_config.wheel_soft_lock_damping = 50;
+    for (axis = 0; axis < eWheel_control_count; ++axis) {
+        harness_game_config.wheel_axes[axis].axis = -1;
+        harness_game_config.wheel_axes[axis].min = -32768;
+        harness_game_config.wheel_axes[axis].max = 32767;
+    }
+    for (axis = 0; axis < kWheelButtonCount; ++axis) {
+        harness_game_config.wheel_buttons[axis].index = -1;
+    }
     // Skip binding socket to allow local network testing
     harness_game_config.no_bind = 0;
     // Disable verbose logging
@@ -296,6 +353,12 @@ int Harness_Init(int* argc, char* argv[]) {
 
     // first load ini file if exists
     Harness_ProcessIniFile();
+    wheel_enabled_in_ini = harness_game_config.wheel_enabled;
+    LoadWheelMenuSettings();
+    ValidateWheelAxes();
+    if (!harness_game_config.traction_control) {
+        LOG_INFO("Traction control disabled for the player's car in single-player");
+    }
 
     // then override any config options with command line args
     if (Harness_ProcessCommandLine(argc, argv) != 0) {
@@ -459,6 +522,240 @@ int Harness_ProcessCommandLine(int* argc, char* argv[]) {
     return 0;
 }
 
+static int ParseWheelInt(const char* value, int min, int max, int fallback) {
+    char* end;
+    long number = strtol(value, &end, 10);
+    return end != value && *end == '\0' && number >= min && number <= max ? (int)number : fallback;
+}
+
+#define WHEEL_SETTING(label, key, field, min, max, step) { label, key, min, max, step, offsetof(tHarness_game_config, field) }
+const tWheel_setting gWheel_settings[kWheelSettingsCount] = {
+    WHEEL_SETTING("Force feedback", "FFBEnabled", wheel_ffb_enabled, 0, 1, 1),
+    WHEEL_SETTING("FFB gain", "FFBGain", wheel_ffb_gain, 0, 100, 1),
+    WHEEL_SETTING("Invert FFB", "InvertFFB", wheel_ffb_invert, 0, 1, 1),
+    WHEEL_SETTING("Small slip gain", "FFBSmallSlipGain", wheel_ffb_small_slip_gain, 0, 100, 1),
+    WHEEL_SETTING("Driver rotation", "RotationDegrees", wheel_rotation_degrees, 1, 10000, 10),
+    WHEEL_SETTING("In-game rotation", "SteeringLockDegrees", wheel_lock_degrees, 1, 10000, 10),
+    WHEEL_SETTING("Soft lock", "SoftLock", wheel_soft_lock, 0, 1, 1),
+    WHEEL_SETTING("Soft lock gain", "SoftLockGain", wheel_soft_lock_gain, 0, kWheelSoftLockMaxGain, 1),
+    WHEEL_SETTING("Soft lock wall", "SoftLockWallDegrees", wheel_soft_lock_wall_degrees, 1, 90, 1),
+    WHEEL_SETTING("Soft lock damping", "SoftLockDamping", wheel_soft_lock_damping, 0, 100, 1),
+};
+#undef WHEEL_SETTING
+
+static int* WheelSettingValue(int index) {
+    return (int*)((char*)&harness_game_config + gWheel_settings[index].offset);
+}
+
+void Harness_GetWheelSettings(int values[kWheelSettingsCount]) {
+    int i;
+    for (i = 0; i < kWheelSettingsCount; ++i) {
+        int value = *WheelSettingValue(i);
+        values[i] = value > gWheel_settings[i].max ? gWheel_settings[i].max : value;
+    }
+}
+
+static void WheelSettingsPath(char* path) {
+    if (OS_GetPrefPath(path, "dethrace") != 0) {
+        strcpy(path, "./");
+    }
+    strcat(path, "wheel-settings.ini");
+}
+
+static void ParseWheelButtonSetting(const char* name, const char* value) {
+    int i;
+    for (i = 0; i < kWheelButtonCount; ++i) {
+        if (strcmp(name, gWheel_button_actions[i].ini_key) == 0) {
+            char* end_index;
+            char* end_mask;
+            long index = strtol(value, &end_index, 10);
+            long mask;
+            tWheel_button_binding* binding = &harness_game_config.wheel_buttons[i];
+            if (end_index == value || *end_index != ',' || index < 0 || index > 255) {
+                return;
+            }
+            mask = strtol(end_index + 1, &end_mask, 10);
+            if (end_mask == end_index + 1 || *end_mask != ',' || end_mask[1] == '\0'
+                || (mask != 0 && mask != 1 && mask != 2 && mask != 4 && mask != 8)) {
+                return;
+            }
+            binding->index = (int)index;
+            binding->hat_mask = (int)mask;
+            safe_strcpy(binding->device, end_mask + 1);
+            return;
+        }
+    }
+}
+
+static int ParseWheelMenuSetting(void* user, const char* section, const char* name, const char* value) {
+    int i;
+    if (strcmp(section, "Wheel") == 0) {
+        for (i = 0; i < kWheelSettingsCount; ++i) {
+            if (strcmp(gWheel_settings[i].ini_key, name) == 0) {
+                int* setting = WheelSettingValue(i);
+                *setting = ParseWheelInt(value, gWheel_settings[i].min, gWheel_settings[i].max, *setting);
+                break;
+            }
+        }
+    } else if (strcmp(section, "ButtonBindings") == 0) {
+        ParseWheelButtonSetting(name, value);
+    } else {
+        for (i = 0; i < eWheel_control_count; ++i) {
+            tWheel_axis_config* axis = &harness_game_config.wheel_axes[i];
+            if (strcmp(section, wheel_control_names[i]) != 0) {
+                continue;
+            }
+            if (strcmp(name, "Device") == 0) {
+                safe_strcpy(axis->device, value);
+            } else if (strcmp(name, "Axis") == 0) {
+                axis->axis = ParseWheelInt(value, -1, 255, axis->axis);
+                wheel_binding_overrides |= 1u << i;
+            } else if (strcmp(name, "Min") == 0) {
+                axis->min = ParseWheelInt(value, -32768, 32767, axis->min);
+            } else if (strcmp(name, "Max") == 0) {
+                axis->max = ParseWheelInt(value, -32768, 32767, axis->max);
+            } else if (strcmp(name, "Invert") == 0) {
+                axis->invert = strcmp(value, "1") == 0;
+            } else if (i == eWheel_steering && strcmp(name, "Center") == 0) {
+                harness_game_config.wheel_steering_center = ParseWheelInt(value, -32768, 32767, harness_game_config.wheel_steering_center);
+            }
+            break;
+        }
+    }
+    return 1;
+}
+
+static void EnableMenuBindings(void) {
+    int i;
+    harness_game_config.wheel_enabled = wheel_enabled_in_ini;
+    for (i = 0; i < eWheel_control_count; ++i) {
+        if ((wheel_binding_overrides & (1u << i)) && harness_game_config.wheel_axes[i].axis >= 0) {
+            harness_game_config.wheel_enabled = 1;
+        }
+    }
+}
+
+void Harness_GetWheelBindings(tWheel_bindings* bindings) {
+    memcpy(bindings->axes, harness_game_config.wheel_axes, sizeof(bindings->axes));
+    bindings->steering_center = harness_game_config.wheel_steering_center;
+    bindings->overrides = wheel_binding_overrides;
+}
+
+static void LoadWheelMenuSettings(void) {
+    char path[MAX_PATH + sizeof("wheel-settings.ini")];
+    WheelSettingsPath(path);
+    ini_parse(path, ParseWheelMenuSetting, NULL);
+    EnableMenuBindings();
+}
+
+int Harness_SaveWheelSettings(const int values[kWheelSettingsCount], const tWheel_bindings* bindings,
+    const tWheel_button_binding buttons[kWheelButtonCount]) {
+    char path[MAX_PATH + sizeof("wheel-settings.ini")];
+    char temp_path[sizeof(path) + sizeof(".tmp")];
+    FILE* file;
+    int i;
+    int written;
+
+    WheelSettingsPath(path);
+    snprintf(temp_path, sizeof(temp_path), "%s.tmp", path);
+    file = fopen(temp_path, "w");
+    if (file == NULL) {
+        return 0;
+    }
+    fputs("; Saved by the in-game Wheel Settings screen.\n[Wheel]\n", file);
+    for (i = 0; i < kWheelSettingsCount; ++i) {
+        fprintf(file, "%s = %d\n", gWheel_settings[i].ini_key, values[i]);
+    }
+    for (i = 0; i < eWheel_control_count; ++i) {
+        const tWheel_axis_config* axis = &bindings->axes[i];
+        if (!(bindings->overrides & (1u << i))) {
+            continue;
+        }
+        fprintf(file, "\n[%s]\nDevice = %s\nAxis = %d\nMin = %d\nMax = %d\nInvert = %d\n",
+            wheel_control_names[i], axis->device, axis->axis, axis->min, axis->max, axis->invert);
+        if (i == eWheel_steering) {
+            fprintf(file, "Center = %d\n", bindings->steering_center);
+        }
+    }
+    fputs("\n[ButtonBindings]\n", file);
+    for (i = 0; i < kWheelButtonCount; ++i) {
+        if (buttons[i].index >= 0) {
+            fprintf(file, "%s = %d,%d,%s\n", gWheel_button_actions[i].ini_key,
+                buttons[i].index, buttons[i].hat_mask, buttons[i].device);
+        }
+    }
+    written = !ferror(file);
+    if (fclose(file) != 0 || !written || !OS_ReplaceFile(temp_path, path)) {
+        remove(temp_path);
+        LOG_WARN2("Could not save wheel settings to %s", path);
+        return 0;
+    }
+    for (i = 0; i < kWheelSettingsCount; ++i) {
+        *WheelSettingValue(i) = values[i];
+    }
+    wheel_binding_overrides = bindings->overrides;
+    memcpy(harness_game_config.wheel_axes, bindings->axes, sizeof(bindings->axes));
+    memcpy(harness_game_config.wheel_buttons, buttons, sizeof(harness_game_config.wheel_buttons));
+    harness_game_config.wheel_steering_center = bindings->steering_center;
+    EnableMenuBindings();
+    ValidateWheelAxes();
+    return 1;
+}
+
+static void ParseWheelSetting(const char* name, const char* value) {
+    int i;
+
+    if (strcmp(name, "Enabled") == 0) {
+        harness_game_config.wheel_enabled = strcmp(value, "1") == 0;
+    } else if (strcmp(name, "RotationDegrees") == 0) {
+        harness_game_config.wheel_rotation_degrees = ParseWheelInt(value, 1, 10000, 900);
+    } else if (strcmp(name, "SteeringLockDegrees") == 0) {
+        harness_game_config.wheel_lock_degrees = ParseWheelInt(value, 1, 10000, 540);
+    } else if (strcmp(name, "SteeringCenter") == 0) {
+        harness_game_config.wheel_steering_center = ParseWheelInt(value, -32768, 32767, 0);
+    } else if (strcmp(name, "FFBEnabled") == 0) {
+        harness_game_config.wheel_ffb_enabled = strcmp(value, "1") == 0;
+    } else if (strcmp(name, "FFBGain") == 0) {
+        harness_game_config.wheel_ffb_gain = ParseWheelInt(value, 0, 100, 10);
+    } else if (strcmp(name, "InvertFFB") == 0) {
+        harness_game_config.wheel_ffb_invert = strcmp(value, "1") == 0;
+    } else if (strcmp(name, "FFBTelemetry") == 0) {
+        harness_game_config.wheel_ffb_telemetry = strcmp(value, "1") == 0;
+    } else if (strcmp(name, "FFBSmallSlipGain") == 0) {
+        harness_game_config.wheel_ffb_small_slip_gain = ParseWheelInt(value, 0, 100, 55);
+    } else if (strcmp(name, "SoftLock") == 0) {
+        harness_game_config.wheel_soft_lock = strcmp(value, "1") == 0;
+    } else if (strcmp(name, "SoftLockGain") == 0) {
+        harness_game_config.wheel_soft_lock_gain = ParseWheelInt(value, 0, 100, 12);
+    } else if (strcmp(name, "SoftLockWallDegrees") == 0) {
+        harness_game_config.wheel_soft_lock_wall_degrees = ParseWheelInt(value, 1, 90, 25);
+    } else if (strcmp(name, "SoftLockDamping") == 0) {
+        harness_game_config.wheel_soft_lock_damping = ParseWheelInt(value, 0, 100, 50);
+    } else {
+        for (i = 0; i < eWheel_control_count; ++i) {
+            tWheel_axis_config* axis = &harness_game_config.wheel_axes[i];
+            size_t length = strlen(wheel_control_names[i]);
+            if (strncmp(name, wheel_control_names[i], length) == 0) {
+                const char* suffix = name + length;
+                if (strcmp(suffix, "Device") == 0) {
+                    safe_strcpy(axis->device, value);
+                } else if (strcmp(suffix, "Axis") == 0) {
+                    axis->axis = ParseWheelInt(value, -1, 255, -1);
+                } else if (strcmp(suffix, "Min") == 0) {
+                    axis->min = ParseWheelInt(value, -32768, 32767, -32768);
+                } else if (strcmp(suffix, "Max") == 0) {
+                    axis->max = ParseWheelInt(value, -32768, 32767, 32767);
+                }
+                break;
+            }
+            if (strncmp(name, "Invert", 6) == 0 && strcmp(name + 6, wheel_control_names[i]) == 0) {
+                axis->invert = strcmp(value, "1") == 0;
+                break;
+            }
+        }
+    }
+}
+
 static int Harness_Ini_Callback(void* user, const char* section, const char* name, const char* value) {
     int i;
     float f;
@@ -494,6 +791,8 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
         gGraf_spec_index = (value[0] == '1');
     } else if (MATCH("General", "PhysicsPerFrame")) {
         harness_game_config.physics_per_frame = (value[0] == '1');
+    } else if (MATCH("General", "TractionControl")) {
+        harness_game_config.traction_control = strcmp(value, "0") != 0;
     }
 
     else if (MATCH("Cheats", "EditMode")) {
@@ -520,6 +819,10 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
         safe_strcpy(harness_game_config.network_adapter_name, value);
     }
 
+    else if (strcmp(section, "Wheel") == 0) {
+        ParseWheelSetting(name, value);
+    }
+
     else if (MATCH("Developers", "Diagnostics")) {
         harness_game_config.enable_diagnostics = (value[0] == '1');
     } else if (MATCH("Developers", "PhysicsStepTime")) {
@@ -535,6 +838,20 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
     }
 
     return 1;
+}
+
+static void ValidateWheelAxes(void) {
+    int i;
+    for (i = 0; i < eWheel_control_count; ++i) {
+        tWheel_axis_config* axis = &harness_game_config.wheel_axes[i];
+        if (axis->axis >= 0 && (axis->min >= axis->max
+                || (i == eWheel_steering && (harness_game_config.wheel_steering_center <= axis->min
+                    || harness_game_config.wheel_steering_center >= axis->max)))) {
+            LOG_WARN2("Invalid Wheel calibration for %s", wheel_control_names[i]);
+            axis->axis = -1;
+        }
+    }
+
 }
 
 int Harness_ProcessIniFile(void) {

@@ -2,9 +2,11 @@
 
 #include "brender.h"
 #include "errors.h"
+#include "controls.h"
 #include "globvars.h"
 #include "grafdata.h"
 #include "graphics.h"
+#include "harness/config.h"
 #include "harness/hooks.h"
 #include "harness/trace.h"
 #include "pd/sys.h"
@@ -323,6 +325,33 @@ int OldKeyIsDown(int pKey_index) {
     }
 }
 
+static unsigned long wheel_buttons_pressed;
+
+void PollWheelButtons(void) {
+    wheel_buttons_pressed = gHarness_platform.GetWheelButtons != NULL ? gHarness_platform.GetWheelButtons() : 0;
+}
+
+void DisarmWheelButtons(void) {
+    wheel_buttons_pressed = 0;
+    if (gHarness_platform.DisarmWheelButtons != NULL) {
+        gHarness_platform.DisarmWheelButtons();
+    }
+}
+
+int WheelButtonIsDown(int keymap) {
+    int i;
+    if (!wheel_buttons_pressed || !gProgram_state.racing || gInterface_within_race_mode || gTyping || gEntering_message
+        || (gAction_replay_mode && keymap != KEYMAP_ESCAPE)) {
+        return 0;
+    }
+    for (i = 0; i < kWheelButtonCount; ++i) {
+        if ((wheel_buttons_pressed & (1ul << i)) && gWheel_button_actions[i].keymap == keymap) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // IDA: int __usercall KeyIsDown@<EAX>(int pKey_index@<EAX>)
 // FUNCTION: CARM95 0x00472293
 int KeyIsDown(int pKey_index) {
@@ -339,7 +368,9 @@ int KeyIsDown(int pKey_index) {
         }
         return 0;
     } else {
-        return gKey_array[gKey_mapping[pKey_index]];
+        int key = gKey_mapping[pKey_index];
+        int keyboard = key >= 0 && key < COUNT_OF(gKey_array) ? gKey_array[key] : 0;
+        return keyboard ? keyboard : WheelButtonIsDown(pKey_index);
     }
 }
 

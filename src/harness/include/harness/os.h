@@ -43,6 +43,9 @@ char* OS_GetWorkingDirectory(char* argv0);
 
 int OS_GetPrefPath(char* dest, char* name);
 
+// Replace a file with a temporary file from the same directory. Returns nonzero on success.
+int OS_ReplaceFile(const char* source, const char* destination);
+
 int OS_GetAdapterAddress(char* name, void* pSockaddr_in);
 
 int OS_InitSockets(void);

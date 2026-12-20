@@ -2,6 +2,7 @@
 #define HARNESS_HOOKS_H
 
 #include "brender.h"
+#include "harness/wheel.h"
 #include <stdio.h>
 
 typedef enum tHarness_window_type {
@@ -31,6 +32,20 @@ typedef struct tHarness_platform {
     void (*SetKeyHandler)(void (*handler_func)(void));
     // Get keyboard state. Argument expected to point to 32 byte buffer - 1 bit per key
     void (*GetKeyboardState)(br_uint_32* buffer);
+    // Returns a bit (1 << tWheel_control) for each available, calibrated input.
+    unsigned int (*GetWheelAxes)(int values[eWheel_control_count]);
+    // Capture a moved axis relative to its resting position. Start returns nonzero on success.
+    int (*BeginWheelAxisCapture)(void);
+    int (*BeginWheelButtonCapture)(void);
+    // 1 captured, 0 waiting, -1 interrupted, -2 device index changed.
+    int (*PollWheelAxisCapture)(tWheel_axis_capture* capture);
+    int (*PollWheelButtonCapture)(tWheel_button_binding* capture); // Same results as axis capture.
+    void (*EndWheelCapture)(void);
+    unsigned long (*GetWheelButtons)(void);
+    void (*DisarmWheelButtons)(void);
+    void (*ReloadWheelInputs)(void);
+    // Normalized road torque (+right, -left) and column damping scale. Inactive stops all effects.
+    void (*SetWheelTorque)(float torque, float damping, int active);
 
     // Sleep
     void (*Sleep)(br_uint_32 dwMilliseconds);
