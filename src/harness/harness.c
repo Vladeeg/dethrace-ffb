@@ -531,7 +531,6 @@ static int ParseWheelInt(const char* value, int min, int max, int fallback) {
 #define WHEEL_SETTING(label, key, field, min, max, step) { label, key, min, max, step, offsetof(tHarness_game_config, field) }
 const tWheel_setting gWheel_settings[kWheelSettingsCount] = {
     WHEEL_SETTING("Force feedback", "FFBEnabled", wheel_ffb_enabled, 0, 1, 1),
-    WHEEL_SETTING("FFB response", "FFBLinear", wheel_ffb_linear, 0, 1, 1),
     WHEEL_SETTING("Drive gain", "FFBDriveGain", wheel_ffb_drive_gain, 10, 200, 5),
     WHEEL_SETTING("FFB gain", "FFBGain", wheel_ffb_gain, 0, 100, 1),
     WHEEL_SETTING("FFB meter", "FFBMeter", wheel_ffb_meter, 0, 1, 1),
@@ -720,8 +719,6 @@ static void ParseWheelSetting(const char* name, const char* value) {
         harness_game_config.wheel_ffb_gain = ParseWheelInt(value, 0, 100, 10);
     } else if (strcmp(name, "FFBDriveGain") == 0) {
         harness_game_config.wheel_ffb_drive_gain = ParseWheelInt(value, 10, 200, 100);
-    } else if (strcmp(name, "FFBLinear") == 0) {
-        harness_game_config.wheel_ffb_linear = strcmp(value, "1") == 0;
     } else if (strcmp(name, "FFBMeter") == 0) {
         harness_game_config.wheel_ffb_meter = strcmp(value, "0") != 0;
     } else if (strcmp(name, "InvertFFB") == 0) {

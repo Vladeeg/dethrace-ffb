@@ -78,7 +78,6 @@ Add these keys to the **same** `[Wheel]` section to opt in:
 FFBEnabled = 1
 FFBGain = 10
 FFBDriveGain = 100
-FFBLinear = 0
 FFBMeter = 1
 InvertFFB = 0
 ```
@@ -87,27 +86,29 @@ FFB uses the configured `SteeringDevice`, not the pedal devices. SDL2 must expos
 `SDL_HAPTIC_CONSTANT` for that device; the console prints `Wheel FFB ready` on
 success or a warning on failure. Steering and pedals still work without FFB.
 `FFBDriveGain` (**Drive gain**, 10–200%, default 100%) multiplies the road
-signal before the selected **FFB response**:
+signal before it is limited to full scale. The road signal is linear, without
+a separate software smoother. The experimental `FFBLinear` response toggle
+is obsolete and ignored. Damping and soft lock still use the motion of the
+physical wheel.
 
-- **Smooth** (`FFBLinear = 0`, default) progressively compresses peaks and
-  filters the road signal with the existing 30 ms smoothing.
-- **Linear** (`FFBLinear = 1`) passes the scaled road signal directly until it
-  clips at full scale; the road smoothing is bypassed. This uses the same tyre
-  and steering-column estimate, damper, soft lock and device update cadence.
+The road signal is calculated at the physics rate: normally 25 Hz (40 ms).
+The SDL2 output can update more often for the damper and soft lock, but that
+does not create new tyre-force samples. The game's optional `PhysicsPerFrame`
+setting can increase the calculation rate when frame time is below 40 ms; it
+changes the simulation timestep, not just FFB.
 
 `FFBMeter` (default `1`) displays a compact **FFB** bar near the bottom of the
 screen during live driving. The percentage is the magnitude of the actual
 SDL2 command, not measured N·m. **CLIP** indicates recent hard clipping before
 the output gain, even if the displayed command is well below 100%. It does not
-indicate soft compression or clipping inside the wheel driver. Turn it off
+indicate clipping inside the wheel driver. Turn it off
 via **FFB meter** in Wheel Settings or set `FFBMeter = 0`.
 
 `FFBGain` (0–100, default 10) scales the bounded road signal and its damper
 before mixing in soft lock. At 100% it preserves that signal, rather than
-boosting it. Raising Drive gain can bring on clipping earlier in Linear;
-raising output FFB gain does not move that threshold. The driver or wheel
-base may apply its own limits. Compare the two at the same Drive gain and
-FFB gain, starting low: Linear can produce stronger peaks.
+boosting it. Raising Drive gain brings on clipping earlier; raising output
+FFB gain does not move that threshold. The driver or wheel base may apply
+its own limits.
 Use `FFBGain = 0` to check for `Wheel FFB ready` without playing any force.
 Start low, especially with direct-drive wheels. FFB estimates steering-column
 moment from front tyre forces, combining pneumatic and mechanical trail, caster
@@ -124,15 +125,15 @@ lightens the wheel without an abrupt drop in pneumatic trail. The old `FFBSmooth
 Optional `FFBTelemetry = 1` writes `wheel-ffb.csv` in the preferences directory.
 It records steering angle, estimated front and rear slip, yaw rate, front lateral
 forces, steering-axis component estimates, and the normalized torque before
-FFB gain, inversion or output filtering. `pre_limit_torque` records the road
-signal before Drive gain and the selected response curve; it can exceed 1.
+FFB gain or inversion. `pre_limit_torque` records the road signal before
+Drive gain and limiting; it can exceed 1.
 `drive_gain` and `ffb_response` are recorded in both logs. The damper is computed
 later from physical wheel speed; the log records its scale, not the motor output.
 The log also records `steering_raw` (SDL2, or `32768` if unavailable),
 `steering_center` (saved calibration), `steering_input` (−65535 to 65535),
 `steering_axis_active` and `steering_damage`. These distinguish an input offset
 from the game temporarily overriding steering. SDL2 also writes `wheel-ffb-output.csv`
-when the haptic device is active. It records the filtered road signal, damping,
+when the haptic device is active. It records the bounded road signal, damping,
 soft lock, and the signed constant-force command (`command_level`, ±32767),
 with events for effect updates, restarts, and stops. Join the two logs by
 `game_ticks_ms`. The SDL2 log records commands, not physical motor torque.

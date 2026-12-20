@@ -44,7 +44,6 @@ static struct {
     SDL_HapticEffect effect;
     int id;
     int playing;
-    float filtered_torque;
     Uint32 last_write;
     Uint32 last_start;
     Uint32 last_clip;
@@ -188,11 +187,10 @@ static void SDL2_StopWheelEffect(void) {
     wheel_ffb.playing = 0;
     wheel_ffb.wall_active = 0;
     wheel_ffb.last_damping = 0.f;
-    wheel_ffb.filtered_torque = 0.f;
 }
 
 static void SDL2_LogWheelOutput(Uint32 now, int raw, float angle, float speed, float target,
-    float filtered, float damping, float wall, int level, const char* event) {
+    float damping, float wall, int level, const char* event) {
     if (!harness_game_config.wheel_ffb_telemetry) {
         return;
     }
@@ -207,14 +205,13 @@ static void SDL2_LogWheelOutput(Uint32 now, int raw, float angle, float speed, f
             LOG_WARN("Could not open wheel-ffb-output.csv in the preferences directory");
             return;
         }
-        fputs("game_ticks_ms,steering_raw,wheel_deg,wheel_deg_s,model_torque,filtered_torque,column_damping,"
+        fputs("game_ticks_ms,steering_raw,wheel_deg,wheel_deg_s,model_torque,column_damping,"
             "soft_lock,ffb_gain,command_level,event,drive_gain,ffb_response\n", wheel_output_log);
     }
     if (wheel_output_log != NULL) {
-        fprintf(wheel_output_log, "%lu,%d,%.5f,%.4f,%.6f,%.6f,%.6f,%.6f,%d,%d,%s,%d,%s\n",
-            (unsigned long)now, raw, angle, speed, target, filtered, damping, wall,
-            harness_game_config.wheel_ffb_gain, level, event, harness_game_config.wheel_ffb_drive_gain,
-            harness_game_config.wheel_ffb_linear ? "linear" : "smooth");
+        fprintf(wheel_output_log, "%lu,%d,%.5f,%.4f,%.6f,%.6f,%.6f,%d,%d,%s,%d,linear\n",
+            (unsigned long)now, raw, angle, speed, target, damping, wall,
+            harness_game_config.wheel_ffb_gain, level, event, harness_game_config.wheel_ffb_drive_gain);
     }
 }
 
@@ -222,7 +219,7 @@ static void SDL2_StopWheelFFB(void) {
     int was_playing = wheel_ffb.playing;
     SDL2_StopWheelEffect();
     if (was_playing && harness_game_config.wheel_ffb_telemetry) {
-        SDL2_LogWheelOutput(SDL2_GetTicks(), kWheelRawUnavailable, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0,
+        SDL2_LogWheelOutput(SDL2_GetTicks(), kWheelRawUnavailable, 0.f, 0.f, 0.f, 0.f, 0.f, 0,
             wheel_ffb.device != NULL ? "stop_inactive" : "stop_error");
     }
     wheel_ffb.have_steering_sample = 0;
@@ -260,8 +257,7 @@ static void SDL2_OpenWheelFFB(SDL_Joystick* joystick, const char* name) {
         return;
     }
     LOG_INFO3("Wheel FFB ready: %s (steering column, gain %d%%)", name, harness_game_config.wheel_ffb_gain);
-    LOG_INFO3("Wheel FFB response: %s (drive gain %d%%)", harness_game_config.wheel_ffb_linear ? "Linear" : "Smooth",
-        harness_game_config.wheel_ffb_drive_gain);
+    LOG_INFO2("Wheel FFB response: Linear (drive gain %d%%)", harness_game_config.wheel_ffb_drive_gain);
     if (harness_game_config.wheel_soft_lock && harness_game_config.wheel_soft_lock_gain > 0
         && harness_game_config.wheel_ffb_gain > 0) {
         if (harness_game_config.wheel_lock_degrees < harness_game_config.wheel_rotation_degrees) {
@@ -353,14 +349,10 @@ static void SDL2_Harness_SetWheelTorque(float torque, float damping, int road_cl
         && !(wheel_ffb.last_damping != 0.f && wheel_ffb.last_damping * column_damping <= 0.f)) {
         return;
     }
-    if (!wheel_ffb.playing || now - wheel_ffb.last_start >= kFFB_effect_ms) {
+    if (now - wheel_ffb.last_start >= kFFB_effect_ms) {
         wheel_ffb.playing = 0;
-        wheel_ffb.filtered_torque = 0.f;
-        elapsed = kFFB_update_ms;
     }
-    // Only the Smooth response low-passes the road torque. Leave the wall and damper on the live wheel sample.
-    wheel_ffb.filtered_torque = Wheel_FilterRoadTorque(wheel_ffb.filtered_torque, torque, elapsed, config->wheel_ffb_linear);
-    float combined = wheel_ffb.filtered_torque + column_damping;
+    float combined = torque + column_damping;
     if (combined < -1.f || combined > 1.f) {
         combined = combined < 0.f ? -1.f : 1.f;
         wheel_ffb.last_clip = now;
@@ -375,10 +367,9 @@ static void SDL2_Harness_SetWheelTorque(float torque, float damping, int road_cl
     int starting = !wheel_ffb.playing;
     int refreshing = !starting && now - wheel_ffb.last_start >= kFFB_refresh_ms;
     if (level == 0) {
-        float filtered = wheel_ffb.filtered_torque;
         // Keep tracking angle even when the motor is idle between the stops.
         SDL2_StopWheelEffect();
-        SDL2_LogWheelOutput(now, raw, angle, wheel_speed, torque, filtered, column_damping, wall, 0,
+        SDL2_LogWheelOutput(now, raw, angle, wheel_speed, torque, column_damping, wall, 0,
             wheel_ffb.device == NULL ? "stop_error" : starting ? "idle" : "stop_zero");
         return;
     }
@@ -402,7 +393,7 @@ static void SDL2_Harness_SetWheelTorque(float torque, float damping, int road_cl
     wheel_ffb.last_write = now;
     wheel_ffb.wall_active = wall != 0.f;
     wheel_ffb.last_damping = column_damping;
-    SDL2_LogWheelOutput(now, raw, angle, wheel_speed, torque, wheel_ffb.filtered_torque, column_damping, wall, level,
+    SDL2_LogWheelOutput(now, raw, angle, wheel_speed, torque, column_damping, wall, level,
         starting ? "start" : refreshing ? (updated ? "update_refresh" : "refresh") : updated ? "update" : "hold");
 }
 

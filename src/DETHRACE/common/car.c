@@ -1339,15 +1339,14 @@ static void LogWheelTorques(br_scalar speed, br_scalar steer, const br_scalar sl
     }
     if (log != NULL) {
         fprintf(log, "%lu,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.4f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f"
-                     ",%d,%d,%d,%d,%d,%lu,%.6f,%d,%s,%d\n",
+                     ",%d,%d,%d,%d,%d,%lu,%.6f,%d,linear,%d\n",
             (unsigned long)gLast_mechanics_time, speed, BrRadianToDegree(steer),
             BrRadianToDegree(slip[0]), BrRadianToDegree(slip[1]), lateral_force[0], lateral_force[1],
             yaw_rate, BrRadianToDegree(rear_slip), torque,
             column->sat, column->mechanical_trail, column->jacking, column->scrub, column_base, column_damping,
             gWheel_steering_raw, harness_game_config.wheel_steering_center, gWheel_steering_input, gWheel_steering_active,
             gProgram_state.current_car.damage_units[eDamage_steering].damage_level,
-            (unsigned long)gHarness_platform.GetTicks(), pre_limit_torque, harness_game_config.wheel_ffb_drive_gain,
-            harness_game_config.wheel_ffb_linear ? "linear" : "smooth", road_clipped);
+            (unsigned long)gHarness_platform.GetTicks(), pre_limit_torque, harness_game_config.wheel_ffb_drive_gain, road_clipped);
     }
 }
 
@@ -1417,7 +1416,7 @@ static float CalculateWheelColumnTorque(tCar_spec* car, br_vector3* right_on_roa
             forward_speed, 0.5f * ((float)fabs(slip[0]) + (float)fabs(slip[1])), rear_slip);
     }
     pre_limit_torque = torque;
-    torque = Wheel_ShapeRoadTorque(torque, harness_game_config.wheel_ffb_drive_gain, harness_game_config.wheel_ffb_linear, &road_clipped);
+    torque = Wheel_LimitRoadTorque(torque, harness_game_config.wheel_ffb_drive_gain, &road_clipped);
     wheel_ffb_road_clipped |= road_clipped;
     if (harness_game_config.wheel_ffb_telemetry) {
         LogWheelTorques(forward_speed, (br_scalar)atan(tangent), slip, lateral_force, yaw_rate,
