@@ -862,7 +862,7 @@ static void DrawWheelSettings(int choice, int mode) {
     int i;
     int y;
     int axes[eWheel_control_count];
-    unsigned int available = gHarness_platform.GetWheelAxes(axes);
+    unsigned int available = gHarness_platform.GetWheelAxes(axes, NULL);
     char value[80];
     char auxiliary[80] = "";
 
@@ -1027,6 +1027,27 @@ static void UpdateWheelCapture(void) {
     }
 }
 
+static void DrawSteeringCenter(int scale, int width) {
+    const tWheel_axis_config* pending = &gWheel_menu_bindings.axes[eWheel_steering];
+    const tWheel_axis_config* applied = &harness_game_config.wheel_axes[eWheel_steering];
+    int values[eWheel_control_count];
+    int raw;
+    char text[80];
+
+    if (pending->axis != applied->axis || strcmp(pending->device, applied->device) != 0) {
+        strcpy(text, "Save the new steering axis to preview it");
+    } else if (!(gHarness_platform.GetWheelAxes(values, &raw) & (1u << eWheel_steering))) {
+        strcpy(text, "Steering axis not available");
+    } else {
+        if (PDKeyDown(KEY_HOME)) {
+            gWheel_capture_status = Wheel_SetSteeringCenter(&gWheel_menu_bindings, raw)
+                ? "Center set - save on the Wheel Settings page" : "Move the wheel closer to center first";
+        }
+        snprintf(text, sizeof(text), "Raw %d   Center %d   Home: set center", raw, gWheel_menu_bindings.steering_center);
+    }
+    TransDRPixelmapText(gBack_screen, 18 * scale, 140 * scale, &gFonts[kFont_GRYLIT], text, width);
+}
+
 static void DrawWheelAxisBindings(int choice, int mode) {
     static char* labels[eWheel_control_count] = { "Steering", "Throttle", "Brake", "Handbrake", "Clutch" };
     int scale = gGraf_data_index == 0 ? 1 : 2;
@@ -1076,8 +1097,13 @@ static void DrawWheelAxisBindings(int choice, int mode) {
         TransDRPixelmapText(gBack_screen, 18 * scale, 151 * scale, &gFonts[kFont_GRNLIT], prompt, width);
         TransDRPixelmapText(gBack_screen, 18 * scale, 165 * scale, &gFonts[kFont_GRYLIT], "Esc: stop capture", width);
     } else {
-        TransDRPixelmapText(gBack_screen, 18 * scale, 144 * scale, &gFonts[kFont_GRNLIT], gWheel_capture_status, width);
-        TransDRPixelmapText(gBack_screen, 18 * scale, 157 * scale, &gFonts[kFont_GRYLIT], "Center wheel. Release pedals and handbrake.", width);
+        if (choice == eWheel_steering) {
+            DrawSteeringCenter(scale, width);
+            TransDRPixelmapText(gBack_screen, 18 * scale, 156 * scale, &gFonts[kFont_GRNLIT], gWheel_capture_status, width);
+        } else {
+            TransDRPixelmapText(gBack_screen, 18 * scale, 144 * scale, &gFonts[kFont_GRNLIT], gWheel_capture_status, width);
+            TransDRPixelmapText(gBack_screen, 18 * scale, 157 * scale, &gFonts[kFont_GRYLIT], "Release pedals and handbrake before capture", width);
+        }
         TransDRPixelmapText(gBack_screen, 18 * scale, 170 * scale, &gFonts[kFont_GRYLIT], "Enter: bind   Left/Right: invert   Del: clear", width);
         TransDRPixelmapText(gBack_screen, 18 * scale, 183 * scale, &gFonts[kFont_GRYLIT], "Esc: back", width);
     }

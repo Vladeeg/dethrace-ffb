@@ -33,7 +33,8 @@ typedef struct tHarness_platform {
     // Get keyboard state. Argument expected to point to 32 byte buffer - 1 bit per key
     void (*GetKeyboardState)(br_uint_32* buffer);
     // Returns a bit (1 << tWheel_control) for each available, calibrated input.
-    unsigned int (*GetWheelAxes)(int values[eWheel_control_count]);
+    // If requested and available, raw_steering is the sample used before calibration.
+    unsigned int (*GetWheelAxes)(int values[eWheel_control_count], int* raw_steering);
     // Capture a moved axis relative to its resting position. Start returns nonzero on success.
     int (*BeginWheelAxisCapture)(void);
     int (*BeginWheelButtonCapture)(void);

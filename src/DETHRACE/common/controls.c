@@ -550,6 +550,8 @@ int gAllow_car_flying;
 // GLOBAL: CARM95 0x0051cf34
 int gEntering_message;
 int gWheel_steering_active;
+int gWheel_steering_raw = kWheelRawUnavailable;
+int gWheel_steering_input;
 float gWheel_handbrake;
 float gWheel_clutch;
 
@@ -1950,10 +1952,13 @@ static void PollWheelControls(tCar_controls* keys, tJoystick* joystick, int peda
     if (gHarness_platform.GetWheelAxes == NULL) {
         return;
     }
-    available = gHarness_platform.GetWheelAxes(values);
+    available = gHarness_platform.GetWheelAxes(values, &gWheel_steering_raw);
+    if (available & (1u << eWheel_steering)) {
+        gWheel_steering_input = values[eWheel_steering];
+    }
     if ((available & (1u << eWheel_steering)) && !gCar_flying
         && !WheelButtonIsDown(46) && !WheelButtonIsDown(47)) {
-        int steering = values[eWheel_steering];
+        int steering = gWheel_steering_input;
         gWheel_steering_active = 1;
         keys->left = 0;
         keys->right = 0;
@@ -2004,6 +2009,8 @@ void PollCarControls(tU32 pTime_difference) {
     decay_steering = 1;
     decay_speed = 1;
     gWheel_steering_active = 0;
+    gWheel_steering_raw = kWheelRawUnavailable;
+    gWheel_steering_input = 0;
     gWheel_handbrake = 0.f;
     gWheel_clutch = 0.f;
 

@@ -24,6 +24,17 @@ void Wheel_AssignCapturedAxis(tWheel_bindings* bindings, tWheel_control control,
     bindings->overrides |= 1u << control;
 }
 
+int Wheel_SetSteeringCenter(tWheel_bindings* bindings, int raw) {
+    const tWheel_axis_config* axis = &bindings->axes[eWheel_steering];
+    int margin = (axis->max - axis->min) / 8;
+    if (axis->axis < 0 || raw <= axis->min + margin || raw >= axis->max - margin) {
+        return 0;
+    }
+    bindings->steering_center = raw;
+    bindings->overrides |= 1u << eWheel_steering;
+    return 1;
+}
+
 static float RemoveDeadZone(float value, float dead_zone) {
     if (value <= dead_zone) {
         return 0.f;

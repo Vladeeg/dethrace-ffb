@@ -31,7 +31,7 @@ typedef struct tWheel_bindings {
     unsigned int overrides;
 } tWheel_bindings;
 
-enum { kWheelButtonCount = 31 };
+enum { kWheelButtonCount = 31, kWheelRawUnavailable = 32768 };
 
 typedef struct tWheel_button_binding {
     char device[256];
@@ -41,6 +41,7 @@ typedef struct tWheel_button_binding {
 
 int Wheel_CaptureMovement(int rest, int raw);
 void Wheel_AssignCapturedAxis(tWheel_bindings* bindings, tWheel_control control, const tWheel_axis_capture* capture);
+int Wheel_SetSteeringCenter(tWheel_bindings* bindings, int raw);
 
 // Steering is positive to the right, with full lock at +/-65535.
 int Wheel_MapSteering(int raw, const tWheel_axis_config* axis, int center, int rotation, int lock);

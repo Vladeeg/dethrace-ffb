@@ -722,7 +722,7 @@ static void SDL2_DisarmPedals(void) {
     }
 }
 
-static unsigned int SDL2_Harness_GetWheelAxes(int values[eWheel_control_count]) {
+static unsigned int SDL2_Harness_GetWheelAxes(int values[eWheel_control_count], int* raw_steering) {
     const tHarness_game_config* config = &harness_game_config;
     unsigned int available = 0;
 
@@ -742,6 +742,9 @@ static unsigned int SDL2_Harness_GetWheelAxes(int values[eWheel_control_count]) 
         }
         int raw = SDL2_JoystickGetAxis(joystick, axis->axis);
         if (i == eWheel_steering) {
+            if (raw_steering != NULL) {
+                *raw_steering = raw;
+            }
             values[i] = Wheel_MapSteering(raw, axis, config->wheel_steering_center, config->wheel_rotation_degrees, config->wheel_lock_degrees);
         } else {
             values[i] = Wheel_MapPedal(raw, axis);

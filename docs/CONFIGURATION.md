@@ -103,7 +103,11 @@ It records steering angle, estimated front and rear slip, yaw rate, front latera
 forces, steering-axis component estimates, and the normalized torque before
 FFB gain, inversion or output filtering. The damper is computed
 later from physical wheel speed; the log records its scale, not the motor output.
-The file is replaced on the first sample of each run; read it after exiting the game.
+The log also records `steering_raw` (SDL2, or `32768` if unavailable),
+`steering_center` (saved calibration), `steering_input` (−65535 to 65535),
+`steering_axis_active` and `steering_damage`. These distinguish an input offset
+from the game temporarily overriding steering. The file is replaced on the first
+sample of each run; read or copy it after exiting the game.
 
 At low gain, drive a gentle corner and check that the force normally resists
 turn-in, rather than pulling the wheel further into the corner. If the direction
@@ -159,6 +163,12 @@ uses that movement to detect the device, axis and direction; Left/Right can flip
 the direction and Delete clears the binding. Esc cancels a capture or goes back
 to the previous page. Select **Save and return** on the Wheel Settings page to
 apply changes. Release the pedals and handbrake again after saving.
+
+With **Steering** selected, the screen also shows the raw SDL2 reading and the
+saved center. If the two differ when the wheel is physically straight, hold it
+straight and press **Home** to set the center without rebinding the axis. Then
+use **Save and return**. If the raw reading itself drifts between runs, check
+the wheel driver's calibration; the game does not automatically move the center.
 
 Open **Button bindings** to assign buttons or individual D-pad directions to
 stock gameplay actions (including pause, handbrake, horn, wheelspin, repair,

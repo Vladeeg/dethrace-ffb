@@ -1,6 +1,7 @@
 #include "harness/wheel.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static void Check(int result, int expected, int tolerance, const char* description) {
     if (abs(result - expected) > tolerance) {
@@ -141,6 +142,15 @@ int main(void) {
         Check(bindings.axes[eWheel_handbrake].invert, 1, 0, "handbrake capture detects decreasing travel");
         Check(bindings.axes[eWheel_clutch].min, -2000, 0, "clutch capture keeps its own released endpoint");
         Check((int)bindings.overrides, 31, 0, "handbrake and clutch override independently");
+        bindings.overrides = 1u << eWheel_brake;
+        Check(Wheel_SetSteeringCenter(&bindings, -2000), 1, 0, "set center without rebinding axis");
+        Check(Wheel_MapSteering(-2000, &bindings.axes[eWheel_steering], bindings.steering_center, 1080, 720), 0, 0,
+            "recentering removes a persistent offset");
+        Check(bindings.axes[eWheel_steering].axis, 2, 0, "preserve original steering axis");
+        Check(strcmp(bindings.axes[eWheel_steering].device, "Wheelbase"), 0, 0, "preserve original steering device");
+        Check((int)bindings.overrides, (1 << eWheel_brake) | (1 << eWheel_steering), 0, "persist the new center without changing other overrides");
+        Check(Wheel_SetSteeringCenter(&bindings, 31500), 0, 0, "reject near-endpoint recentering");
+        Check(bindings.steering_center, -2000, 0, "keep old center on invalid sample");
         Check((int)(Wheel_PedalFraction(-1) * 1000.f), 0, 0, "released auxiliary axis is inactive");
         Check((int)(Wheel_PedalFraction(32768) * 1000.f), 500, 1, "auxiliary axes preserve half travel");
         Check((int)(Wheel_PedalFraction(65535) * 1000.f), 1000, 0, "auxiliary axes reach full travel");

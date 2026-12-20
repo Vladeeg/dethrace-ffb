@@ -1333,14 +1333,18 @@ static void LogWheelTorques(br_scalar speed, br_scalar steer, const br_scalar sl
         }
         fputs("time_ms,forward_speed,steer_deg_left_positive,slip_fl_deg,slip_fr_deg,lateral_fl,lateral_fr,"
             "yaw_rad_s,slip_rear_deg,torque,"
-            "steer_axis_sat,steer_axis_mechanical,steer_axis_jacking,steer_axis_scrub,column_base,column_damping_scale\n", log);
+            "steer_axis_sat,steer_axis_mechanical,steer_axis_jacking,steer_axis_scrub,column_base,column_damping_scale,"
+            "steering_raw,steering_center,steering_input,steering_axis_active,steering_damage\n", log);
     }
     if (log != NULL) {
-        fprintf(log, "%lu,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.4f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f\n",
+        fprintf(log, "%lu,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.4f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f"
+                     ",%d,%d,%d,%d,%d\n",
             (unsigned long)gLast_mechanics_time, speed, BrRadianToDegree(steer),
             BrRadianToDegree(slip[0]), BrRadianToDegree(slip[1]), lateral_force[0], lateral_force[1],
             yaw_rate, BrRadianToDegree(rear_slip), torque,
-            column->sat, column->mechanical_trail, column->jacking, column->scrub, column_base, column_damping);
+            column->sat, column->mechanical_trail, column->jacking, column->scrub, column_base, column_damping,
+            gWheel_steering_raw, harness_game_config.wheel_steering_center, gWheel_steering_input, gWheel_steering_active,
+            gProgram_state.current_car.damage_units[eDamage_steering].damage_level);
     }
 }
 
@@ -2798,11 +2802,17 @@ void CalcForce(tCar_spec* c, br_scalar dt) {
         BrVector3Scale(&ff, &a, ffk);
         BrVector3Scale(&tv, &rightplane, ffi);
         BrVector3Accumulate(&ff, &tv);
-        if (c == &gProgram_state.current_car && gWheel_steering_active && harness_game_config.wheel_ffb_enabled) {
+        if (c == &gProgram_state.current_car && (harness_game_config.wheel_ffb_telemetry
+                || (gWheel_steering_active && harness_game_config.wheel_ffb_enabled))) {
             float reference_load = 0.5f * c->M * GRAVITY;
             float forward_speed = -vplane.v[2];
-            wheel_ffb_torque = CalculateWheelColumnTorque(c, &rightplane, &ff, force, front_load, front_grip,
+            float torque = CalculateWheelColumnTorque(c, &rightplane, &ff, force, front_load, front_grip,
                 forward_speed, reference_load);
+            if (gWheel_steering_active && harness_game_config.wheel_ffb_enabled) {
+                wheel_ffb_torque = torque;
+            } else {
+                wheel_ffb_damping = 0.f;
+            }
         }
         BrVector3Copy(&a, &c->wpos[0]);
         a.v[1] -= c->oldd[0];

@@ -195,6 +195,8 @@ void CheckKevKeys(void);
 void BrakeInstantly(void);
 
 extern int gWheel_steering_active;
+extern int gWheel_steering_raw;
+extern int gWheel_steering_input;
 extern float gWheel_handbrake;
 extern float gWheel_clutch;
 
