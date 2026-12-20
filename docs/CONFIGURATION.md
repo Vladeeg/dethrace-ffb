@@ -106,8 +106,13 @@ later from physical wheel speed; the log records its scale, not the motor output
 The log also records `steering_raw` (SDL2, or `32768` if unavailable),
 `steering_center` (saved calibration), `steering_input` (−65535 to 65535),
 `steering_axis_active` and `steering_damage`. These distinguish an input offset
-from the game temporarily overriding steering. The file is replaced on the first
-sample of each run; read or copy it after exiting the game.
+from the game temporarily overriding steering. SDL2 also writes `wheel-ffb-output.csv`
+when the haptic device is active. It records the filtered road signal, damping,
+soft lock, and the signed constant-force command (`command_level`, ±32767),
+with events for effect updates, restarts, and stops. Join the two logs by
+`game_ticks_ms`. The SDL2 log records commands, not physical motor torque.
+Each file is replaced on the first sample of a new run; read or copy them after
+exiting the game.
 
 At low gain, drive a gentle corner and check that the force normally resists
 turn-in, rather than pulling the wheel further into the corner. If the direction

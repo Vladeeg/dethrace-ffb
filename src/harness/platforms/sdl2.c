@@ -1,11 +1,13 @@
 #include <SDL.h>
 #include <ctype.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "harness.h"
 #include "harness/config.h"
 #include "harness/hooks.h"
+#include "harness/os.h"
 #include "harness/trace.h"
 #include "sdl2_scancode_map.h"
 #include "sdl2_syms.h"
@@ -51,6 +53,8 @@ static struct {
     float last_steering_angle;
     Uint32 last_steering_time;
 } wheel_ffb;
+static FILE* wheel_output_log;
+static int wheel_output_log_attempted;
 
 enum {
     kFFB_update_ms = 16,
@@ -185,8 +189,39 @@ static void SDL2_StopWheelEffect(void) {
     wheel_ffb.filtered_torque = 0.f;
 }
 
+static void SDL2_LogWheelOutput(Uint32 now, int raw, float angle, float speed, float target,
+    float filtered, float damping, float wall, int level, const char* event) {
+    if (!harness_game_config.wheel_ffb_telemetry) {
+        return;
+    }
+    if (!wheel_output_log_attempted) {
+        char path[MAX_PATH + sizeof("wheel-ffb-output.csv")];
+        wheel_output_log_attempted = 1;
+        if (OS_GetPrefPath(path, "dethrace") == 0) {
+            strcat(path, "wheel-ffb-output.csv");
+            wheel_output_log = fopen(path, "w");
+        }
+        if (wheel_output_log == NULL) {
+            LOG_WARN("Could not open wheel-ffb-output.csv in the preferences directory");
+            return;
+        }
+        fputs("game_ticks_ms,steering_raw,wheel_deg,wheel_deg_s,model_torque,filtered_torque,column_damping,"
+            "soft_lock,ffb_gain,command_level,event\n", wheel_output_log);
+    }
+    if (wheel_output_log != NULL) {
+        fprintf(wheel_output_log, "%lu,%d,%.5f,%.4f,%.6f,%.6f,%.6f,%.6f,%d,%d,%s\n",
+            (unsigned long)now, raw, angle, speed, target, filtered, damping, wall,
+            harness_game_config.wheel_ffb_gain, level, event);
+    }
+}
+
 static void SDL2_StopWheelFFB(void) {
+    int was_playing = wheel_ffb.playing;
     SDL2_StopWheelEffect();
+    if (was_playing && harness_game_config.wheel_ffb_telemetry) {
+        SDL2_LogWheelOutput(SDL2_GetTicks(), kWheelRawUnavailable, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0,
+            wheel_ffb.device != NULL ? "stop_inactive" : "stop_error");
+    }
     wheel_ffb.have_steering_sample = 0;
 }
 
@@ -271,14 +306,17 @@ static void SDL2_Harness_SetWheelTorque(float torque, float damping, int active)
     Uint32 elapsed = now - wheel_ffb.last_write;
     int use_soft_lock = config->wheel_soft_lock && config->wheel_soft_lock_gain > 0
         && config->wheel_lock_degrees < config->wheel_rotation_degrees;
+    int raw = kWheelRawUnavailable;
     float angle = 0.f;
+    float wheel_speed = 0.f;
     float wall = 0.f;
     float column_damping = 0.f;
-    if (use_soft_lock || damping > 0.f) {
+    if (use_soft_lock || damping > 0.f || config->wheel_ffb_telemetry) {
         const tWheel_axis_config* axis = &config->wheel_axes[eWheel_steering];
-        float wheel_speed;
-        angle = Wheel_SteeringDegrees(SDL2_JoystickGetAxis(joystick, axis->axis), axis,
-            config->wheel_steering_center, config->wheel_rotation_degrees);
+        raw = SDL2_JoystickGetAxis(joystick, axis->axis);
+        angle = Wheel_SteeringDegrees(raw, axis, config->wheel_steering_center, config->wheel_rotation_degrees);
+    }
+    if (use_soft_lock || damping > 0.f) {
         wheel_speed = SDL2_WheelSteeringSpeed(angle, now);
         if (use_soft_lock) {
             wall = Wheel_SoftLockForce(angle, wheel_speed, config->wheel_lock_degrees,
@@ -315,12 +353,18 @@ static void SDL2_Harness_SetWheelTorque(float torque, float damping, int active)
         combined = Wheel_MixSoftLock(combined, wall, angle, config->wheel_lock_degrees, config->wheel_soft_lock_wall_degrees);
     }
     Sint16 level = (Sint16)Wheel_ForceLevel(combined, 100, config->wheel_ffb_invert);
+    int updated = level != wheel_ffb.effect.constant.level;
+    int starting = !wheel_ffb.playing;
+    int refreshing = !starting && now - wheel_ffb.last_start >= kFFB_refresh_ms;
     if (level == 0) {
+        float filtered = wheel_ffb.filtered_torque;
         // Keep tracking angle even when the motor is idle between the stops.
         SDL2_StopWheelEffect();
+        SDL2_LogWheelOutput(now, raw, angle, wheel_speed, torque, filtered, column_damping, wall, 0,
+            wheel_ffb.device == NULL ? "stop_error" : starting ? "idle" : "stop_zero");
         return;
     }
-    if (level != wheel_ffb.effect.constant.level) {
+    if (updated) {
         wheel_ffb.effect.constant.level = level;
         if (SDL2_HapticUpdateEffect(wheel_ffb.device, wheel_ffb.id, &wheel_ffb.effect) < 0) {
             LOG_WARN2("Wheel FFB update failed; disabling FFB: %s", SDL2_GetError());
@@ -328,7 +372,7 @@ static void SDL2_Harness_SetWheelTorque(float torque, float damping, int active)
             return;
         }
     }
-    if (!wheel_ffb.playing || now - wheel_ffb.last_start >= kFFB_refresh_ms) {
+    if (starting || refreshing) {
         if (SDL2_HapticRunEffect(wheel_ffb.device, wheel_ffb.id, 1) < 0) {
             LOG_WARN2("Wheel FFB playback failed; disabling FFB: %s", SDL2_GetError());
             SDL2_CloseWheelFFB();
@@ -340,6 +384,8 @@ static void SDL2_Harness_SetWheelTorque(float torque, float damping, int active)
     wheel_ffb.last_write = now;
     wheel_ffb.wall_active = wall != 0.f;
     wheel_ffb.last_damping = column_damping;
+    SDL2_LogWheelOutput(now, raw, angle, wheel_speed, torque, wheel_ffb.filtered_torque, column_damping, wall, level,
+        starting ? "start" : refreshing ? (updated ? "update_refresh" : "refresh") : updated ? "update" : "hold");
 }
 
 static void SDL2_EndWheelAxisCapture(void) {
@@ -373,7 +419,13 @@ static void SDL2_CloseWheelInputs(void) {
 static void SDL2_Harness_DestroyWindow(void) {
     // SDL2_GL_DeleteContext(context);
     SDL2_EndWheelAxisCapture();
+    SDL2_StopWheelFFB();
     SDL2_CloseWheelInputs();
+    if (wheel_output_log != NULL) {
+        fclose(wheel_output_log);
+        wheel_output_log = NULL;
+    }
+    wheel_output_log_attempted = 0;
     haptic_initialized = 0;
     joystick_initialized = 0;
     if (window != NULL) {
