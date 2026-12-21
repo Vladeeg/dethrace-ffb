@@ -275,15 +275,15 @@ void CheckCheckpoints(void) {
             for (i = 0; i < gCurrent_race.check_point_count; i++) {
                 for (j = 0; j < gCurrent_race.checkpoints[i].quad_count; j++) {
                     if (
-                        RayHitFace(&gCurrent_race.checkpoints[i].vertices[j][0],
-                            &gCurrent_race.checkpoints[i].vertices[j][1],
-                            &gCurrent_race.checkpoints[i].vertices[j][2],
-                            &gCurrent_race.checkpoints[i].normal[j],
+                        RayHitFace(&gCurrent_race.checkpoints[DR_FF(i)].vertices[j][0],
+                            &gCurrent_race.checkpoints[DR_FF(i)].vertices[j][1],
+                            &gCurrent_race.checkpoints[DR_FF(i)].vertices[j][2],
+                            &gCurrent_race.checkpoints[DR_FF(i)].normal[j],
                             &orig, &dir)
-                        || RayHitFace(&gCurrent_race.checkpoints[i].vertices[j][0],
-                            &gCurrent_race.checkpoints[i].vertices[j][2],
-                            &gCurrent_race.checkpoints[i].vertices[j][3],
-                            &gCurrent_race.checkpoints[i].normal[j],
+                        || RayHitFace(&gCurrent_race.checkpoints[DR_FF(i)].vertices[j][0],
+                            &gCurrent_race.checkpoints[DR_FF(i)].vertices[j][2],
+                            &gCurrent_race.checkpoints[DR_FF(i)].vertices[j][3],
+                            &gCurrent_race.checkpoints[DR_FF(i)].normal[j],
                             &orig,
                             &dir)) {
                         if (gNet_mode != eNet_mode_none) {
@@ -414,7 +414,7 @@ void SelectOpponents(tRace_info* pRace_info) {
             rank_band = 0;
         }
         for (i = 0; i < OPPONENT_COUNT; i++) {
-            nastiness = gOpponent_mix[rank_band][i];
+            nastiness = gOpponent_mix[rank_band][DR_FF(i)];
             pRace_info->opponent_list[i].index = ChooseOpponent(nastiness, &had_scum);
             pRace_info->opponent_list[i].ranking = IRandomBetween(gProgram_state.rank - 10, gProgram_state.rank + 10);
         }
@@ -437,14 +437,14 @@ int PickNetRace(int pCurrent_race, tNet_sequence_type pNet_race_sequence) {
 
     if (pNet_race_sequence == eNet_sequence_sequential) {
         pCurrent_race++;
-        if (pCurrent_race >= gNumber_of_races) {
+        if (pCurrent_race >= DR_FF(gNumber_of_races)) {
             pCurrent_race = 0;
         }
         return pCurrent_race;
 
     } else {
         most_seldom_seen = 10000;
-        for (i = 0; i < gNumber_of_races; i++) {
+        for (i = 0; i < DR_FF(gNumber_of_races); i++) {
             if (gRace_list[i].been_there_done_that < most_seldom_seen) {
                 most_seldom_seen = gRace_list[i].been_there_done_that;
             }
@@ -453,7 +453,7 @@ int PickNetRace(int pCurrent_race, tNet_sequence_type pNet_race_sequence) {
 #ifdef DETHRACE_FIX_BUGS
         races_to_pick_from = BrMemAllocate(gNumber_of_races * sizeof(int), kMem_misc);
 #endif
-        for (i = 0; i < gNumber_of_races; i++) {
+        for (i = 0; i < DR_FF(gNumber_of_races); i++) {
             if (gRace_list[i].been_there_done_that == most_seldom_seen && (i != pCurrent_race)) {
                 races_to_pick_from[races_count] = i;
                 races_count++;
