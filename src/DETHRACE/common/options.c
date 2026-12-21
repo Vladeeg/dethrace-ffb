@@ -1,6 +1,7 @@
 #include "options.h"
 #include "brender.h"
 #include "brucetrk.h"
+#include "car.h"
 #include "controls.h"
 #include "depth.h"
 #include "displays.h"
@@ -9,6 +10,7 @@
 #include "errors.h"
 #include "flicplay.h"
 #include "globvars.h"
+#include "globvrpb.h"
 #include "grafdata.h"
 #include "graphics.h"
 #include "harness/config.h"
@@ -946,15 +948,16 @@ static int WheelSettingRight(int* choice, int* mode) {
 }
 
 static int ConfirmWheelSettings(int* choice, int* mode) {
-    int previous_ffb = harness_game_config.wheel_ffb_enabled;
+    int previous_settings[kWheelSettingsCount];
     if (*choice == kWheel_menu_axes || *choice == kWheel_menu_buttons) {
         return 1;
     }
     if (*choice != kWheel_menu_save) {
         return 0;
     }
+    Harness_GetWheelSettings(previous_settings);
     gWheel_menu_save_failed = !Harness_SaveWheelSettings(gWheel_menu_values, &gWheel_menu_bindings, gWheel_menu_buttons);
-    if (!gWheel_menu_save_failed && (gWheel_bindings_dirty || previous_ffb != harness_game_config.wheel_ffb_enabled)) {
+    if (!gWheel_menu_save_failed && (gWheel_bindings_dirty || memcmp(previous_settings, gWheel_menu_values, sizeof(previous_settings)) != 0)) {
         gHarness_platform.ReloadWheelInputs();
     }
     return !gWheel_menu_save_failed;
@@ -2028,36 +2031,152 @@ void DrawDisabledOptions(void) {
     }
 }
 
+enum { kCar_menu_traction, kCar_menu_transmission, kCar_menu_save };
+static int car_menu_traction;
+static tTransmission_mode car_menu_transmission;
+static int car_menu_save_failed;
+
+static void DrawCarSettings(int choice, int mode) {
+    static char* names[] = { "Arcade auto", "Realistic auto", "Sequential manual" };
+    static char* descriptions[] = { "Original automatic forward and reverse", "R - N - D; D shifts automatically", "R - N - 1 - 2 ... ; clutch optional" };
+    int scale = gGraf_data_index == 0 ? 1 : 2;
+    int width = gBack_screen->width;
+    int height = gBack_screen->height;
+    tDR_font* dim = &gFonts[kFont_GRYLIT];
+    tDR_font* title = &gFonts[kFont_GRNLIT];
+
+    BrPixelmapRectangleFill(gBack_screen, 0, 0, width, height, 0);
+    TransDRPixelmapText(gBack_screen, 18 * scale, 12 * scale, title, "Car settings", width);
+    for (int i = 0; i <= kCar_menu_save; ++i) {
+        tDR_font* font = i == choice ? title : dim;
+        int y = (36 + i * 19) * scale;
+        if (i == choice) {
+            TransDRPixelmapText(gBack_screen, 9 * scale, y, font, ">", width);
+        }
+        if (i == kCar_menu_traction) {
+            TransDRPixelmapText(gBack_screen, 18 * scale, y, font, "Traction control", width);
+            TransDRPixelmapText(gBack_screen, 152 * scale, y, font, car_menu_traction ? "On" : "Off", width);
+        } else if (i == kCar_menu_transmission) {
+            TransDRPixelmapText(gBack_screen, 18 * scale, y, font, "Transmission", width);
+            TransDRPixelmapText(gBack_screen, 152 * scale, y, font, names[car_menu_transmission], width);
+        } else {
+            TransDRPixelmapText(gBack_screen, 18 * scale, y, font, "Save and return", width);
+        }
+    }
+    TransDRPixelmapText(gBack_screen, 18 * scale, 112 * scale, dim, descriptions[car_menu_transmission], width);
+    TransDRPixelmapText(gBack_screen, 18 * scale, 127 * scale, dim, "Left / right bracket: shift down / up", width);
+    TransDRPixelmapText(gBack_screen, 18 * scale, 141 * scale, dim, "Wheel: Controls > Joystick > Button bindings", width);
+    TransDRPixelmapText(gBack_screen, 18 * scale, 155 * scale, dim, "Single-player only", width);
+    TransDRPixelmapText(gBack_screen, 18 * scale, 182 * scale, dim,
+        car_menu_save_failed ? "Could not save car-settings.ini" : "Arrows: edit    Enter: select    Esc: cancel", width);
+}
+
+static int ChangeCarSetting(int choice, int direction) {
+    if (choice == kCar_menu_traction) {
+        car_menu_traction = !car_menu_traction;
+    } else if (choice == kCar_menu_transmission) {
+        car_menu_transmission = (car_menu_transmission + direction + eTransmission_count) % eTransmission_count;
+    } else {
+        return 0;
+    }
+    car_menu_save_failed = 0;
+    DRS3StartSound(gEffects_outlet, 3000);
+    return 0;
+}
+
+static int CarSettingLeft(int* choice, int* mode) {
+    return ChangeCarSetting(*choice, -1);
+}
+
+static int CarSettingRight(int* choice, int* mode) {
+    return ChangeCarSetting(*choice, 1);
+}
+
+static int ConfirmCarSettings(int* choice, int* mode) {
+    int change_mode = car_menu_transmission != harness_game_config.transmission_mode;
+    if (*choice != kCar_menu_save) {
+        return ChangeCarSetting(*choice, 1);
+    }
+    car_menu_save_failed = !Harness_SaveCarSettings(car_menu_traction, car_menu_transmission);
+    if (!car_menu_save_failed && change_mode && gNet_mode == eNet_mode_none) {
+        ResetCarTransmission();
+    }
+    return !car_menu_save_failed;
+}
+
+static void StartCarSettings(void) {
+    DrawCarSettings(0, 0);
+    PDScreenBufferSwap(0);
+    EnsurePaletteUp();
+}
+
+static void DoCarSettings(void) {
+    tInterface_spec spec = { 0 };
+    spec.move_left_proc[0] = CarSettingLeft;
+    spec.move_right_proc[0] = CarSettingRight;
+    spec.move_up_delta[0] = -1;
+    spec.move_down_delta[0] = 1;
+    spec.move_up_max[0] = kCar_menu_save;
+    spec.move_down_max[0] = kCar_menu_save;
+    spec.go_ahead_allowed[0] = 1;
+    spec.go_ahead_proc[0] = ConfirmCarSettings;
+    spec.escape_allowed[0] = 1;
+    spec.escape_code = -1;
+    spec.draw_proc = DrawCarSettings;
+    spec.start_proc2 = StartCarSettings;
+    spec.dont_save_or_load = 1;
+    car_menu_traction = harness_game_config.traction_control;
+    car_menu_transmission = harness_game_config.transmission_mode;
+    car_menu_save_failed = 0;
+    DoInterfaceScreen(&spec, 0, 0);
+}
+
+enum { kOptions_car = 3, kOptions_cancel };
+
+static void DrawCarOptionsButton(int choice, int mode) {
+    int scale = gGraf_data_index == 0 ? 1 : 2;
+    int y = gGraf_data_index == 0 ? 156 : 374;
+    tDR_font* font = &gFonts[choice == kOptions_car ? kFont_GRNLIT : kFont_GRYLIT];
+    char label[] = "Car settings";
+    BrPixelmapRectangleFill(gBack_screen, 144 * scale, y, 128 * scale, (gGraf_data_index == 0 ? 17 : 42), 0);
+    TransDRPixelmapText(gBack_screen, 208 * scale - DRTextWidth(font, label) / 2,
+        y + (gGraf_data_index == 0 ? 5 : 12), font, label, gBack_screen->width);
+}
+
 // IDA: void __cdecl DoOptions()
 // FUNCTION: CARM95 0x0049b705
 void DoOptions(void) {
     // GLOBAL: CARM95 0x0051a968
-    static tFlicette flicker_on[4] = {
+    static tFlicette flicker_on[5] = {
         { 43, { 57, 114 }, { 41, 98 } },
         { 43, { 57, 114 }, { 78, 187 } },
         { 43, { 57, 114 }, { 114, 274 } },
+        { -1, { 0, 0 }, { 0, 0 } },
         { 43, { 57, 114 }, { 154, 370 } }
     };
     // GLOBAL: CARM95 0x0051a9b8
-    static tFlicette flicker_off[4] = {
+    static tFlicette flicker_off[5] = {
         { 42, { 57, 114 }, { 41, 98 } },
         { 42, { 57, 114 }, { 78, 187 } },
         { 42, { 57, 114 }, { 114, 274 } },
+        { -1, { 0, 0 }, { 0, 0 } },
         { 42, { 57, 114 }, { 154, 370 } },
     };
     // GLOBAL: CARM95 0x0051aa08
-    static tFlicette push[4] = {
+    static tFlicette push[5] = {
         { 144, { 57, 114 }, { 41, 98 } },
         { 146, { 57, 114 }, { 78, 187 } },
         { 145, { 57, 114 }, { 114, 274 } },
+        { -1, { 0, 0 }, { 0, 0 } },
         { 45, { 57, 114 }, { 154, 370 } },
     };
     // GLOBAL: CARM95 0x0051aa58
-    static tMouse_area mouse_areas[4] = {
+    static tMouse_area mouse_areas[5] = {
         { { 57, 114 }, { 41, 98 }, { 123, 246 }, { 62, 149 }, 0, 0, 0, NULL },
         { { 57, 114 }, { 78, 187 }, { 123, 246 }, { 99, 238 }, 1, 0, 0, NULL },
         { { 57, 114 }, { 114, 274 }, { 123, 246 }, { 135, 324 }, 2, 0, 0, NULL },
-        { { 57, 114 }, { 154, 370 }, { 123, 246 }, { 175, 420 }, 3, 0, 0, NULL },
+        { { 140, 280 }, { 154, 370 }, { 275, 550 }, { 175, 420 }, kOptions_car, 0, 0, NULL },
+        { { 57, 114 }, { 154, 370 }, { 123, 246 }, { 175, 420 }, kOptions_cancel, 0, 0, NULL },
     };
     // GLOBAL: CARM95 0x0051ab18
     static tInterface_spec interface_spec = {
@@ -2081,19 +2200,19 @@ void DoOptions(void) {
         { -1, 0 },
         { -1, 0 },
         { 0, 0 },
-        { 3, 0 },
+        { kOptions_cancel, 0 },
         { NULL, NULL },
         { -1, 0 },
         { 1, 0 },
         { 0, 0 },
-        { 3, 0 },
+        { kOptions_cancel, 0 },
         { NULL, NULL },
         { 1, 1 },
         { NULL, NULL },
         { 1, 1 },
         { NULL, NULL },
         NULL,
-        NULL,
+        DrawCarOptionsButton,
         0,
         NULL,
         DrawDisabledOptions,
@@ -2101,7 +2220,7 @@ void DoOptions(void) {
         0,
         { 0, 0 },
         NULL,
-        3,
+        kOptions_cancel,
         1,
         COUNT_OF(flicker_on),
         flicker_on,
@@ -2115,6 +2234,8 @@ void DoOptions(void) {
     int result;
 
     PrintMemoryDump(0, "BEFORE ENTERING OPTIONS");
+    LoadFont(kFont_GRNLIT);
+    LoadFont(kFont_GRYLIT);
     PreloadBunchOfFlics(1);
     result = DoInterfaceScreen(&interface_spec, 0, gProgram_state.track_spec.the_actor ? 2 : 1);
     switch (result) {
@@ -2126,6 +2247,9 @@ void DoOptions(void) {
         break;
     case 2:
         DoControlOptions();
+        break;
+    case kOptions_car:
+        DoCarSettings();
         break;
     }
     UnlockBunchOfFlics(1);

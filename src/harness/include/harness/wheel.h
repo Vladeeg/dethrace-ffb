@@ -1,6 +1,8 @@
 #ifndef HARNESS_WHEEL_H
 #define HARNESS_WHEEL_H
 
+#include <stdint.h>
+
 typedef enum tWheel_control {
     eWheel_steering,
     eWheel_throttle,
@@ -31,7 +33,8 @@ typedef struct tWheel_bindings {
     unsigned int overrides;
 } tWheel_bindings;
 
-enum { kWheelButtonCount = 31, kWheelRawUnavailable = 32768 };
+enum { kWheelButtonCount = 33, kWheelRawUnavailable = 32768 };
+typedef uint64_t tWheel_button_mask;
 
 typedef struct tWheel_button_binding {
     char device[256];

@@ -1,6 +1,7 @@
 #include "input.h"
 
 #include "brender.h"
+#include "car.h"
 #include "errors.h"
 #include "controls.h"
 #include "globvars.h"
@@ -325,7 +326,7 @@ int OldKeyIsDown(int pKey_index) {
     }
 }
 
-static unsigned long wheel_buttons_pressed;
+static tWheel_button_mask wheel_buttons_pressed;
 
 void PollWheelButtons(void) {
     wheel_buttons_pressed = gHarness_platform.GetWheelButtons != NULL ? gHarness_platform.GetWheelButtons() : 0;
@@ -333,6 +334,7 @@ void PollWheelButtons(void) {
 
 void DisarmWheelButtons(void) {
     wheel_buttons_pressed = 0;
+    DisarmCarShifts();
     if (gHarness_platform.DisarmWheelButtons != NULL) {
         gHarness_platform.DisarmWheelButtons();
     }
@@ -345,7 +347,7 @@ int WheelButtonIsDown(int keymap) {
         return 0;
     }
     for (i = 0; i < kWheelButtonCount; ++i) {
-        if ((wheel_buttons_pressed & (1ul << i)) && gWheel_button_actions[i].keymap == keymap) {
+        if ((wheel_buttons_pressed & ((tWheel_button_mask)1 << i)) && gWheel_button_actions[i].keymap == keymap) {
             return 1;
         }
     }
@@ -367,6 +369,8 @@ int KeyIsDown(int pKey_index) {
             }
         }
         return 0;
+    } else if (pKey_index == KEYMAP_GEAR_UP || pKey_index == KEYMAP_GEAR_DOWN) {
+        return gKey_array[pKey_index == KEYMAP_GEAR_UP ? KEY_RBRACKET : KEY_LBRACKET] || WheelButtonIsDown(pKey_index);
     } else {
         int key = gKey_mapping[pKey_index];
         int keyboard = key >= 0 && key < COUNT_OF(gKey_array) ? gKey_array[key] : 0;

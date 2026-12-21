@@ -673,8 +673,8 @@ static void SDL2_DisarmWheelButtons(void) {
     }
 }
 
-static unsigned long SDL2_GetWheelButtons(void) {
-    unsigned long pressed = 0;
+static tWheel_button_mask SDL2_GetWheelButtons(void) {
+    tWheel_button_mask pressed = 0;
     if (!joystick_initialized || window == NULL || !(SDL2_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
         SDL2_DisarmWheelButtons();
         return 0;
@@ -691,7 +691,7 @@ static unsigned long SDL2_GetWheelButtons(void) {
         if (!down) {
             wheel_buttons[i].armed = 1;
         } else if (wheel_buttons[i].armed) {
-            pressed |= 1ul << i;
+            pressed |= (tWheel_button_mask)1 << i;
         }
     }
     return pressed;

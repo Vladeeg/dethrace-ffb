@@ -16,6 +16,7 @@
 #include "graphics.h"
 #include "harness/hooks.h"
 #include "harness/trace.h"
+#include "harness/transmission.h"
 #include "init.h"
 #include "input.h"
 #include "loadsave.h"
@@ -1863,6 +1864,9 @@ void FlipUpCar(tCar_spec* car) {
     car->gear = 0;
     car->auto_special_volume = 0;
     if (car->driver == eDriver_local_human) {
+        if (CarUsesExplicitGears()) {
+            ResetCarTransmission();
+        }
         InitialiseExternalCamera();
         PositionExternalCamera(car, 100u);
     }
@@ -1988,7 +1992,7 @@ static void PollWheelControls(tCar_controls* keys, tJoystick* joystick, int peda
                 keys->brake = 1;
             }
         }
-        if (gNet_mode == eNet_mode_none && (available & (1u << eWheel_clutch))) {
+        if (gNet_mode == eNet_mode_none && !CarUsesDriveSelector() && (available & (1u << eWheel_clutch))) {
             gWheel_clutch = Wheel_PedalFraction(values[eWheel_clutch]);
         }
     }
@@ -2020,6 +2024,11 @@ void PollCarControls(tU32 pTime_difference) {
     joystick.acc = -1;
     joystick.dec = -1;
     c = &gProgram_state.current_car;
+    if (CarUsesExplicitGears()) {
+        unsigned int shifts = (KeyIsDown(KEYMAP_GEAR_UP) ? kShiftUp : 0) | (KeyIsDown(KEYMAP_GEAR_DOWN) ? kShiftDown : 0);
+        PollCarShifts(shifts, !gEntering_message && !gRace_finished && !gCar_flying && !gRecover_car
+            && !gFreeze_mechanics && !c->knackered && !c->disabled);
+    }
     if (gEntering_message) {
         c->keys = keys;
         c->joystick = joystick;
@@ -2065,7 +2074,7 @@ void PollCarControls(tU32 pTime_difference) {
             keys.dec = 1;
         }
         PollWheelControls(&keys, &joystick, !gRace_finished && !c->knackered && !gWait_for_it);
-        if (KeyIsDown(55) && c->gear >= 0) {
+        if (!CarUsesExplicitGears() && KeyIsDown(55) && c->gear >= 0) {
             keys.change_down = 1;
             c->just_changed_gear = 1;
             if (!keys.acc && joystick.acc <= 32000) {

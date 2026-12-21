@@ -42,7 +42,7 @@ typedef struct tHarness_platform {
     int (*PollWheelAxisCapture)(tWheel_axis_capture* capture);
     int (*PollWheelButtonCapture)(tWheel_button_binding* capture); // Same results as axis capture.
     void (*EndWheelCapture)(void);
-    unsigned long (*GetWheelButtons)(void);
+    tWheel_button_mask (*GetWheelButtons)(void);
     void (*DisarmWheelButtons)(void);
     void (*ReloadWheelInputs)(void);
     // Normalized road torque (+right, -left) and column damping scale. Inactive stops all effects.

@@ -123,6 +123,13 @@ void RememberSafePosition(tCar_spec* car, tU32 pTime);
 
 void ControlOurCar(tU32 pTime_difference);
 
+int CarUsesExplicitGears(void);
+int CarUsesDriveSelector(void);
+int CarDriveSelection(void);
+void PollCarShifts(unsigned int buttons, int enabled);
+void DisarmCarShifts(void);
+void ResetCarTransmission(void);
+
 void CalcEngineForce(tCar_spec* c, br_scalar dt);
 
 void PrepareCars(tU32 pFrame_start_time);

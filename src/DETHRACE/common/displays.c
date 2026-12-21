@@ -1,5 +1,6 @@
 #include "displays.h"
 #include "brender.h"
+#include "car.h"
 #include "constants.h"
 #include "controls.h"
 #include "depth.h"
@@ -1284,7 +1285,14 @@ void DoInstruments(tU32 pThe_time) {
                     + (double)the_wobble_y),
                 gProgram_state.current_car.tacho_needle_colour[gProgram_state.cockpit_on]);
         }
-        if (!gProgram_state.cockpit_on || gProgram_state.cockpit_image_index < 0 || gProgram_state.which_view == eView_forward) {
+        if (!gAction_replay_mode && gCar_to_view == &gProgram_state.current_car && CarUsesDriveSelector()
+            && (!gProgram_state.cockpit_on || gProgram_state.cockpit_image_index < 0 || gProgram_state.which_view == eView_forward)) {
+            char range[] = { "RND"[CarDriveSelection() + 1], '\0' };
+            TransDRPixelmapText(gBack_screen,
+                the_wobble_x + gProgram_state.current_car.gear_x[gProgram_state.cockpit_on],
+                the_wobble_y + gProgram_state.current_car.gear_y[gProgram_state.cockpit_on],
+                &gFonts[kFont_NEWHITE], range, gBack_screen->width);
+        } else if (!gProgram_state.cockpit_on || gProgram_state.cockpit_image_index < 0 || gProgram_state.which_view == eView_forward) {
             if (gCar_to_view->gear >= 0) {
                 gear = gCar_to_view->gear;
             } else {

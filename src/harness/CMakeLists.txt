@@ -46,7 +46,9 @@ target_sources(harness PRIVATE
     include/harness/os.h
     include/harness/audio.h
     include/harness/wheel.h
+    include/harness/transmission.h
     wheel.c
+    transmission.c
 
     ascii_tables.h
     harness_trace.c

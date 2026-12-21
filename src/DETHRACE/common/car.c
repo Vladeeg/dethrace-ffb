@@ -442,6 +442,9 @@ void InitialiseCar2(tCar_spec* pCar, int pClear_disabled_flag) {
     pCar->gear = 0;
     pCar->revs = 0.f;
     pCar->traction_control = 1;
+    if (pCar == &gProgram_state.current_car && CarUsesExplicitGears()) {
+        ResetCarTransmission();
+    }
     BrVector3Negate(&pCar->direction, (br_vector3*)&pCar->car_master_actor->t.t.mat.m[2]);
     for (j = 0; j < COUNT_OF(pCar->last_safe_positions); j++) {
         BrMatrix34Copy(&pCar->last_safe_positions[j], &safe_position);
@@ -901,6 +904,45 @@ void RememberSafePosition(tCar_spec* car, tU32 pTime) {
     time_count = 0;
 }
 
+static tTransmission_shift local_transmission;
+
+static tTransmission_mode LocalTransmissionMode(void) {
+    return gNet_mode == eNet_mode_none ? harness_game_config.transmission_mode : eTransmission_arcade;
+}
+
+int CarUsesExplicitGears(void) {
+    return LocalTransmissionMode() != eTransmission_arcade;
+}
+
+int CarUsesDriveSelector(void) {
+    return LocalTransmissionMode() == eTransmission_automatic;
+}
+
+int CarDriveSelection(void) {
+    return local_transmission.selection;
+}
+
+static br_scalar CarForwardSpeed(const tCar_spec* car) {
+    return -BrVector3Dot((const br_vector3*)car->car_master_actor->t.t.mat.m[2], &car->v);
+}
+
+void PollCarShifts(unsigned int buttons, int enabled) {
+    const tCar_spec* car = &gProgram_state.current_car;
+    Transmission_PollShift(&local_transmission, buttons, enabled, LocalTransmissionMode(), car->max_gear,
+        enabled ? CarForwardSpeed(car) : 0.f);
+}
+
+void DisarmCarShifts(void) {
+    local_transmission.previous_buttons = kShiftUp | kShiftDown;
+}
+
+void ResetCarTransmission(void) {
+    local_transmission.selection = 0;
+    DisarmCarShifts();
+    gProgram_state.current_car.gear = 0;
+    gProgram_state.current_car.just_changed_gear = 0;
+}
+
 // IDA: void __usercall ControlOurCar(tU32 pTime_difference@<EAX>)
 // FUNCTION: CARM95 0x00476d09
 void ControlOurCar(tU32 pTime_difference) {
@@ -950,6 +992,9 @@ void ControlOurCar(tU32 pTime_difference) {
             }
         }
 
+        if (CarUsesExplicitGears()) {
+            car->gear = Transmission_EngagedGear(LocalTransmissionMode(), local_transmission.selection, car->gear);
+        }
         if (car->damage_units[eDamage_transmission].damage_level > 40) {
             if (car->end_trans_damage_effect) {
                 if (time < car->end_trans_damage_effect || car->damage_units[eDamage_transmission].damage_level == 99) {
@@ -994,13 +1039,20 @@ void CalcEngineForce(tCar_spec* c, br_scalar dt) {
     int sign;
     tS32 temp_for_swap;
     float clutch = c == &gProgram_state.current_car ? gWheel_clutch : 0.f;
+    int explicit_gears = c == &gProgram_state.current_car && CarUsesExplicitGears();
 
     c->acc_force = 0.0f;
-    if (c->revs == 0.0f && clutch == 0.f) {
+    if (explicit_gears) {
+        c->keys.backwards = c->gear < 0;
+        c->target_revs = c->gear ? CarForwardSpeed(c) / c->speed_revs_ratio / c->gear : 0.f;
+        if (c->target_revs < 0.f) {
+            c->target_revs = 0.f;
+        }
+    } else if (c->revs == 0.0f && clutch == 0.f) {
         c->gear = 0;
     }
 
-    if (c->keys.backwards != (c->gear < 0 || (c->gear == 0 && c->velocity_car_space.v[2] > 0.5))) {
+    if (!explicit_gears && c->keys.backwards != (c->gear < 0 || (c->gear == 0 && c->velocity_car_space.v[2] > 0.5))) {
         c->keys.backwards = !c->keys.backwards;
 
         // ye olde XOR swap
@@ -1012,7 +1064,7 @@ void CalcEngineForce(tCar_spec* c, br_scalar dt) {
         c->joystick.acc = c->joystick.dec;
         c->joystick.dec = temp_for_swap;
     }
-    if (!c->gear && !c->keys.acc && c->joystick.acc <= 0 && (c->keys.dec || c->joystick.dec > 0) && !c->keys.backwards && (float)fabs(c->velocity_car_space.v[2]) < 1.0f) {
+    if (!explicit_gears && !c->gear && !c->keys.acc && c->joystick.acc <= 0 && (c->keys.dec || c->joystick.dec > 0) && !c->keys.backwards && (float)fabs(c->velocity_car_space.v[2]) < 1.0f) {
         c->keys.backwards = 1;
         c->keys.acc = c->keys.dec;
         c->keys.dec = 0;
@@ -1038,7 +1090,7 @@ void CalcEngineForce(tCar_spec* c, br_scalar dt) {
     } else {
         c->traction_control = 1;
     }
-    if (c->keys.dec || (c->keys.acc && !c->gear) || c->joystick.dec > 0 || (c->joystick.acc > 0 && !c->gear)) {
+    if (c->keys.dec || c->joystick.dec > 0 || (!explicit_gears && !c->gear && (c->keys.acc || c->joystick.acc > 0))) {
         if (c->joystick.dec > 0 && !c->keys.dec) {
             c->brake_force = (c->joystick.dec / 65535.f) * (c->initial_brake + c->brake_increase);
         } else if (c->brake_force == 0.0f) {
@@ -1052,7 +1104,9 @@ void CalcEngineForce(tCar_spec* c, br_scalar dt) {
     } else {
         c->brake_force = 0.0f;
     }
-    if (c->gear == 0) {
+    if (!c->gear || (explicit_gears && (gCountdown || gWait_for_it
+            || (c->target_revs < 750.f && c->torque <= 0.f)))) {
+        // Allow pre-selection on the grid, and decouple at idle unless the driver asks for power.
         return;
     }
     c->acc_force = c->force_torque_ratio * c->torque / (float)c->gear;
@@ -2587,11 +2641,14 @@ void CalcForce(tCar_spec* c, br_scalar dt) {
         if (c->damage_units[eDamage_lr_brake].damage_level >= HANDBRAKE_FAIL_DAMAGE
             || c->damage_units[eDamage_rr_brake].damage_level >= HANDBRAKE_FAIL_DAMAGE) {
             handbrake = 0.f;
-        } else if (c->keys.brake) {
+        } else if (c->keys.brake && !(c == &gProgram_state.current_car && CarUsesExplicitGears())) {
             handbrake = 0.f;
             fbk -= max_retardation;
             c->gear = 0;
-        } else if (handbrake > 0.f) {
+        } else if (handbrake > 0.f || c->keys.brake) {
+            if (c->keys.brake) {
+                handbrake = 1.f;
+            }
             // Blend from drive force to rear braking without switching the gearbox to neutral.
             fbk -= (c->acc_force + max_retardation) * handbrake;
         }
@@ -2899,8 +2956,10 @@ void DoRevs(tCar_spec* c, br_scalar dt) {
     br_scalar ts;
     int revs_increase;
     float clutch = c == &gProgram_state.current_car ? gWheel_clutch : 0.f;
+    tTransmission_mode mode = c == &gProgram_state.current_car ? LocalTransmissionMode() : eTransmission_arcade;
+    int arcade = mode == eTransmission_arcade;
 
-    ts = -BrVector3Dot((br_vector3*)c->car_master_actor->t.t.mat.m[2], &c->v);
+    ts = CarForwardSpeed(c);
 
     if (!c->gear) {
         c->target_revs = 0.0f;
@@ -2909,7 +2968,9 @@ void DoRevs(tCar_spec* c, br_scalar dt) {
     }
     if (c->target_revs < 0.0f) {
         c->target_revs = 0.0f;
-        c->gear = 0;
+        if (arcade) {
+            c->gear = 0;
+        }
     }
     if (!c->number_of_wheels_on_ground || ((c->wheel_slip & 2) + 1) != 0 || !c->gear) {
         if (!c->number_of_wheels_on_ground) {
@@ -2919,7 +2980,7 @@ void DoRevs(tCar_spec* c, br_scalar dt) {
             wheel_spin_force = c->force_torque_ratio * c->torque - (double)c->gear * c->acc_force * (1.f - clutch);
         }
         if (!c->gear) {
-            if (c->revs > 1000.0f && !c->keys.brake && (c->keys.acc || c->joystick.acc > 0) && !gCountdown) {
+            if (arcade && c->revs > 1000.0f && !c->keys.brake && (c->keys.acc || c->joystick.acc > 0) && !gCountdown) {
                 if (c->keys.backwards) {
                     c->gear = -1;
                 } else {
@@ -2927,7 +2988,7 @@ void DoRevs(tCar_spec* c, br_scalar dt) {
                 }
             }
             wheel_spin_force = c->force_torque_ratio * c->torque;
-        } else {
+        } else if (arcade) {
             if (c->gear < 2 && (c->keys.dec || c->joystick.dec > 0) && (ts < 0.0f ? -ts : ts) < 1.0f && c->revs > 1000.0f) {
                 c->gear *= -1;
             }
@@ -2939,18 +3000,19 @@ void DoRevs(tCar_spec* c, br_scalar dt) {
                 c->revs = c->target_revs;
             }
         }
-        if (c->revs < clutch * 750.f) {
-            // Dethrace has no idle governor; keep the decoupled engine idling.
-            c->revs = clutch * 750.f;
+        float idle_revs = arcade ? clutch * 750.f : 750.f;
+        if (c->revs < idle_revs) {
+            // Explicit gear modes need idle even when stopped in gear, with or without a clutch pedal.
+            c->revs = idle_revs;
         }
     }
-    if (clutch == 0.f && (c->wheel_slip & 2) == 0 && c->target_revs > 6000.0f && c->revs > 6000.0f && c->gear < c->max_gear && c->gear > 0 && !c->just_changed_gear) {
+    if (mode != eTransmission_sequential && clutch == 0.f && (c->wheel_slip & 2) == 0 && c->target_revs > 6000.0f && c->revs > 6000.0f && c->gear < c->max_gear && c->gear > 0 && !c->just_changed_gear) {
         c->gear++;
     }
-    if (c->gear > 1 && c->target_revs < 3000.0f && !c->just_changed_gear) {
+    if (mode != eTransmission_sequential && c->gear > 1 && c->target_revs < 3000.0f && !c->just_changed_gear) {
         c->gear--;
     }
-    if (clutch == 0.f && c->revs < 200.0f && c->target_revs < 200.0f && c->gear <= 1 && !c->keys.acc && c->joystick.acc <= 0 && !c->just_changed_gear) {
+    if (arcade && clutch == 0.f && c->revs < 200.0f && c->target_revs < 200.0f && c->gear <= 1 && !c->keys.acc && c->joystick.acc <= 0 && !c->just_changed_gear) {
         c->gear = 0;
     }
     if (c->just_changed_gear && c->revs < 6000.0f && c->revs > 200.0f && (c->gear < 2 || c->revs >= 3000.0f)) {

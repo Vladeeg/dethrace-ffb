@@ -62,6 +62,7 @@ tHarness_platform gHarness_platform;
 static int Harness_ProcessCommandLine(int* argc, char* argv[]);
 static int Harness_ProcessIniFile(void);
 static void LoadWheelMenuSettings(void);
+static void LoadCarSettings(void);
 static void ValidateWheelAxes(void);
 
 static struct {
@@ -79,6 +80,8 @@ const tWheel_button_action gWheel_button_actions[kWheelButtonCount] = {
     { "Turn right", "TurnRight", 47 },
     { "Handbrake", "Handbrake", 53 },
     { "Wheelspin / downshift", "Wheelspin", 55 },
+    { "Gear up", "GearUp", KEYMAP_GEAR_UP },
+    { "Gear down", "GearDown", KEYMAP_GEAR_DOWN },
     { "Horn", "Horn", 58 },
     { "Repair", "Repair", KEYMAP_REPAIR },
     { "Recover", "Recover", KEYMAP_RECOVERY },
@@ -318,6 +321,7 @@ int Harness_Init(int* argc, char* argv[]) {
     // disabled by default for now until we are happy it doesn't cause other issues
     harness_game_config.physics_per_frame = 0;
     harness_game_config.traction_control = 1;
+    harness_game_config.transmission_mode = eTransmission_arcade;
     // limit to 60 fps by default
     harness_game_config.fps = 60;
     // do not freeze timer
@@ -361,6 +365,7 @@ int Harness_Init(int* argc, char* argv[]) {
 
     // first load ini file if exists
     Harness_ProcessIniFile();
+    LoadCarSettings();
     wheel_enabled_in_ini = harness_game_config.wheel_enabled;
     LoadWheelMenuSettings();
     // Preserve the old effective linear gain without retaining a separate output cap.
@@ -537,6 +542,59 @@ static int ParseWheelInt(const char* value, int min, int max, int fallback) {
     char* end;
     long number = strtol(value, &end, 10);
     return end != value && *end == '\0' && number >= min && number <= max ? (int)number : fallback;
+}
+
+static void ParseCarSetting(const char* name, const char* value) {
+    if (strcmp(name, "TractionControl") == 0) {
+        harness_game_config.traction_control = ParseWheelInt(value, 0, 1, harness_game_config.traction_control);
+    } else if (strcmp(name, "TransmissionMode") == 0) {
+        harness_game_config.transmission_mode = ParseWheelInt(value, eTransmission_arcade,
+            eTransmission_count - 1, harness_game_config.transmission_mode);
+    }
+}
+
+static int ParseCarMenuSetting(void* user, const char* section, const char* name, const char* value) {
+    if (strcmp(section, "Car") == 0) {
+        ParseCarSetting(name, value);
+    }
+    return 1;
+}
+
+static void CarSettingsPath(char* path) {
+    if (OS_GetPrefPath(path, "dethrace") != 0) {
+        strcpy(path, "./");
+    }
+    strcat(path, "car-settings.ini");
+}
+
+static void LoadCarSettings(void) {
+    char path[MAX_PATH + sizeof("car-settings.ini")];
+    CarSettingsPath(path);
+    ini_parse(path, ParseCarMenuSetting, NULL);
+}
+
+int Harness_SaveCarSettings(int traction_control, tTransmission_mode transmission_mode) {
+    char path[MAX_PATH + sizeof("car-settings.ini")];
+    char temp_path[sizeof(path) + sizeof(".tmp")];
+    FILE* file;
+    int written;
+
+    CarSettingsPath(path);
+    snprintf(temp_path, sizeof(temp_path), "%s.tmp", path);
+    file = fopen(temp_path, "w");
+    if (file == NULL) {
+        return 0;
+    }
+    written = fprintf(file, "; Saved by the in-game Car Settings screen.\n[Car]\nTractionControl = %d\nTransmissionMode = %d\n",
+        traction_control, (int)transmission_mode) >= 0;
+    if (fclose(file) != 0 || !written || !OS_ReplaceFile(temp_path, path)) {
+        remove(temp_path);
+        LOG_WARN2("Could not save car settings to %s", path);
+        return 0;
+    }
+    harness_game_config.traction_control = traction_control;
+    harness_game_config.transmission_mode = transmission_mode;
+    return 1;
 }
 
 static int ParseWheelFFBRate(const char* value, int fallback) {
@@ -828,8 +886,8 @@ static int Harness_Ini_Callback(void* user, const char* section, const char* nam
         gGraf_spec_index = (value[0] == '1');
     } else if (MATCH("General", "PhysicsPerFrame")) {
         harness_game_config.physics_per_frame = (value[0] == '1');
-    } else if (MATCH("General", "TractionControl")) {
-        harness_game_config.traction_control = strcmp(value, "0") != 0;
+    } else if (MATCH("General", "TractionControl") || MATCH("General", "TransmissionMode") || strcmp(section, "Car") == 0) {
+        ParseCarSetting(name, value);
     }
 
     else if (MATCH("Cheats", "EditMode")) {

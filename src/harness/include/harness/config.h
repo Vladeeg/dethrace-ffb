@@ -1,6 +1,7 @@
 #ifndef HARNESS_CONFIG_H
 #define HARNESS_CONFIG_H
 
+#include "harness/transmission.h"
 #include "harness/wheel.h"
 #include <stddef.h>
 
@@ -49,6 +50,7 @@ typedef struct tHarness_game_config {
     int enable_cd_check;
     int physics_per_frame;
     int traction_control;
+    tTransmission_mode transmission_mode;
     float fps;
     int freeze_timer;
     unsigned demo_timeout;
@@ -102,6 +104,7 @@ typedef struct tWheel_setting {
 
 extern const tWheel_setting gWheel_settings[kWheelSettingsCount];
 void Harness_GetWheelSettings(int values[kWheelSettingsCount]);
+int Harness_SaveCarSettings(int traction_control, tTransmission_mode transmission_mode);
 void Harness_GetWheelBindings(tWheel_bindings* bindings);
 
 typedef struct tWheel_button_action {

@@ -228,6 +228,30 @@ calibration use the raw-axis utility and INI settings. Capture uses an SDL2
 name where possible, or an `index:` selector for ambiguous names; an index can
 change across game launches.
 
+## Car settings
+
+Open **Options → Car settings** to toggle **Traction control** and choose a
+transmission for your car in single-player. AI and multiplayer keep the original
+handling. **Arcade auto** is the default and preserves the original automatic
+shifts and pedal-operated reverse. The other modes start in neutral, and the
+accelerator and brake keep their normal roles in reverse:
+
+| Transmission | Shift down / up |
+| --- | --- |
+| **Realistic auto** | `R ↔ N ↔ D`; the game shifts the forward ratios in `D`. |
+| **Sequential manual** | `R ↔ N ↔ 1 ↔ 2 ↔ …`; one shift per press. The clutch is optional. |
+
+Use `[` to shift down and `]` to shift up, or assign **Gear up** and **Gear down**
+in **Options → Controls → Joystick → Button bindings**. You can preselect on the
+starting grid. Neutral works at speed, but selecting the opposite direction
+is blocked while the car is still rolling faster than 1 m/s in the other direction.
+Switching modes or recovering the car resets the selector to neutral.
+
+**Save and return** writes `car-settings.ini` to the preferences directory.
+It overrides the equivalent settings in `dethrace.ini`. The INI keys in `[Car]`
+are `TractionControl` (0 or 1) and `TransmissionMode` (0 = Arcade, 1 = Realistic,
+2 = Sequential). The original `[General]` keys below are also accepted.
+
 ## Example dethrace.ini file
 ```ini
 [General]
@@ -268,6 +292,9 @@ PhysicsPerFrame = 1
 ; Original traction control. Set to 0 to disable it for your car in single-player.
 ; Does not change tyre grip, AI cars or multiplayer handling.
 TractionControl = 1
+
+; 0 = Arcade auto, 1 = Realistic auto, 2 = Sequential manual (single-player only)
+TransmissionMode = 0
 
 [Games]
 c1 = /opt/carma/c1
