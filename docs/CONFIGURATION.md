@@ -58,9 +58,12 @@ InvertBrake = 0
   controls use the same key pattern: `HandbrakeDevice`, `HandbrakeAxis`,
   `InvertHandbrake`, `HandbrakeMin`, `HandbrakeMax`, and the corresponding
   `ClutchDevice`, `ClutchAxis`, `InvertClutch`, `ClutchMin`, `ClutchMax`.
+- An SDL2-bound pedal applies proportional service braking for the local car
+  in single-player. Legacy controller bindings and multiplayer keep the original
+  service-brake calculation.
 - The handbrake axis progressively brakes the rear wheels in single-player.
   The clutch progressively disconnects the engine from the driven wheels;
-  it does not add manual gear selection. Multiplayer keeps the stock handbrake
+  it is optional in sequential manual. Multiplayer keeps the stock handbrake
   (axis triggers at half travel) and does not simulate the clutch axis.
 
 To discover axes, build the console utility with

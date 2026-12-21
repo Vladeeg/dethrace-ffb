@@ -553,6 +553,7 @@ int gEntering_message;
 int gWheel_steering_active;
 int gWheel_steering_raw = kWheelRawUnavailable;
 int gWheel_steering_input;
+unsigned int gWheel_pedal_axes;
 float gWheel_handbrake;
 float gWheel_clutch;
 
@@ -1781,8 +1782,18 @@ void FlipUpCar(tCar_spec* car) {
     count = 0;
     if (car->driver == eDriver_local_human && gNet_mode == eNet_mode_none) {
         FadePaletteDown();
-        while (KeyIsDown(KEYMAP_REPAIR)) {
-            ;
+        for (;;) {
+            // Recovery blocks the race loop. Refresh both input sources here.
+            ResetPollKeys();
+            CyclePollKeys();
+            PollKeys();
+            PollWheelButtons();
+            if (!KeyIsDown(KEYMAP_REPAIR)) {
+                break;
+            }
+            if (gHarness_platform.Sleep != NULL) {
+                gHarness_platform.Sleep(1);
+            }
         }
     }
     car->doing_nothing_flag = 0;
@@ -1977,6 +1988,9 @@ static void PollWheelControls(tCar_controls* keys, tJoystick* joystick, int peda
     } else if (available & (1u << eWheel_throttle)) {
         keys->acc = 0;
         joystick->acc = pedals_enabled ? values[eWheel_throttle] : -1;
+        if (pedals_enabled) {
+            gWheel_pedal_axes |= 1u << eWheel_throttle;
+        }
     }
     if (pedals_enabled && WheelButtonIsDown(49)) {
         keys->dec = 1;
@@ -1984,6 +1998,9 @@ static void PollWheelControls(tCar_controls* keys, tJoystick* joystick, int peda
     } else if (available & (1u << eWheel_brake)) {
         keys->dec = 0;
         joystick->dec = pedals_enabled ? values[eWheel_brake] : -1;
+        if (pedals_enabled) {
+            gWheel_pedal_axes |= 1u << eWheel_brake;
+        }
     }
     if (pedals_enabled && !gCar_flying) {
         if (available & (1u << eWheel_handbrake)) {
@@ -2017,6 +2034,7 @@ void PollCarControls(tU32 pTime_difference) {
     gWheel_steering_active = 0;
     gWheel_steering_raw = kWheelRawUnavailable;
     gWheel_steering_input = 0;
+    gWheel_pedal_axes = 0;
     gWheel_handbrake = 0.f;
     gWheel_clutch = 0.f;
 

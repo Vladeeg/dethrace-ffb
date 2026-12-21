@@ -1087,14 +1087,24 @@ void CalcEngineForce(tCar_spec* c, br_scalar dt) {
         c->traction_control = 1;
     }
     if (c->keys.dec || c->joystick.dec > 0 || (!explicit_gears && !c->gear && (c->keys.acc || c->joystick.acc > 0))) {
-        if (c->joystick.dec > 0 && !c->keys.dec) {
+        // In arcade reverse the throttle and brake samples were swapped above.
+        tWheel_control brake_axis = !explicit_gears && c->keys.backwards ? eWheel_throttle : eWheel_brake;
+        if (c->joystick.dec > 0 && !c->keys.dec && c == &gProgram_state.current_car && gNet_mode == eNet_mode_none
+            && (gWheel_pedal_axes & (1u << brake_axis))) {
             c->brake_force = (c->joystick.dec / 65535.f) * (c->initial_brake + c->brake_increase);
-        } else if (c->brake_force == 0.0f) {
-            c->brake_force = c->initial_brake;
         } else {
-            c->brake_force += c->brake_increase * dt;
-            if (c->initial_brake + c->brake_increase < c->brake_force) {
-                c->brake_force = c->initial_brake + c->brake_increase;
+            // Keep the original integer conversion and time-based brake force for legacy controls and networking.
+            if (c->joystick.dec > 0) {
+                br_scalar brake_temp = (double)(c->joystick.dec / 0x10000) * c->brake_increase;
+                c->brake_force = brake_temp + c->initial_brake;
+            }
+            if (c->brake_force == 0.0f) {
+                c->brake_force = c->initial_brake;
+            } else {
+                c->brake_force += c->brake_increase * dt;
+                if (c->initial_brake + c->brake_increase < c->brake_force) {
+                    c->brake_force = c->initial_brake + c->brake_increase;
+                }
             }
         }
     } else {

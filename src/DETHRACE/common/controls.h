@@ -197,6 +197,8 @@ void BrakeInstantly(void);
 extern int gWheel_steering_active;
 extern int gWheel_steering_raw;
 extern int gWheel_steering_input;
+// Axes that supplied the local car's current throttle/brake samples.
+extern unsigned int gWheel_pedal_axes;
 extern float gWheel_handbrake;
 extern float gWheel_clutch;
 
