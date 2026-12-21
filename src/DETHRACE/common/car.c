@@ -918,10 +918,6 @@ int CarUsesDriveSelector(void) {
     return LocalTransmissionMode() == eTransmission_automatic;
 }
 
-int CarDriveSelection(void) {
-    return local_transmission.selection;
-}
-
 static br_scalar CarForwardSpeed(const tCar_spec* car) {
     return -BrVector3Dot((const br_vector3*)car->car_master_actor->t.t.mat.m[2], &car->v);
 }

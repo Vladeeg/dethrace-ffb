@@ -238,7 +238,7 @@ accelerator and brake keep their normal roles in reverse:
 
 | Transmission | Shift down / up |
 | --- | --- |
-| **Realistic auto** | `R ↔ N ↔ D`; the game shifts the forward ratios in `D`. |
+| **Realistic auto** | `R ↔ N ↔ D`; in `D`, the game shifts automatically and the original gear indicator shows the actual ratio (`1`, `2`, `3`, etc.). |
 | **Sequential manual** | `R ↔ N ↔ 1 ↔ 2 ↔ …`; one shift per press. The clutch is optional. |
 
 Use `[` to shift down and `]` to shift up, or assign **Gear up** and **Gear down**

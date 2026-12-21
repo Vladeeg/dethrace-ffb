@@ -125,7 +125,6 @@ void ControlOurCar(tU32 pTime_difference);
 
 int CarUsesExplicitGears(void);
 int CarUsesDriveSelector(void);
-int CarDriveSelection(void);
 void PollCarShifts(unsigned int buttons, int enabled);
 void DisarmCarShifts(void);
 void ResetCarTransmission(void);
