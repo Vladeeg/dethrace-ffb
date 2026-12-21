@@ -2392,6 +2392,12 @@ void SetFadedPalette(int pDegree) {
     DRSetPalette2(gScratch_palette, 0);
 }
 
+static int PaletteFadeIsVisible(void) {
+    // Check the actual framebuffer: OpenGL can draw menus into an indexed
+    // scratch buffer, but changing its palette cannot fade the presented RGB565 frame.
+    return gReal_back_screen == NULL || gReal_back_screen->type == BR_PMT_INDEX_8;
+}
+
 // IDA: void __cdecl FadePaletteDown()
 // FUNCTION: CARM95 0x004b7a98
 void FadePaletteDown(void) {
@@ -2407,8 +2413,10 @@ void FadePaletteDown(void) {
     MungeEngineNoise();
     gFaded_palette = 0;
     start_time = PDGetTotalTime();
-    while ((the_time = PDGetTotalTime() - start_time) < 500) {
-        SetFadedPalette(256 - ((the_time * 256) / 500));
+    if (PaletteFadeIsVisible()) {
+        while ((the_time = PDGetTotalTime() - start_time) < 500) {
+            SetFadedPalette(256 - ((the_time * 256) / 500));
+        }
     }
     SetFadedPalette(0);
     gFaded_palette = 1;
@@ -2427,8 +2435,10 @@ void FadePaletteUp(void) {
 
     gFaded_palette = 0;
     start_time = PDGetTotalTime();
-    while ((the_time = PDGetTotalTime() - start_time) < 500) {
-        SetFadedPalette((the_time * 256) / 500);
+    if (PaletteFadeIsVisible()) {
+        while ((the_time = PDGetTotalTime() - start_time) < 500) {
+            SetFadedPalette((the_time * 256) / 500);
+        }
     }
     DRSetPalette(gCurrent_palette);
 }

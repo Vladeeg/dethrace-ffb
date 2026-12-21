@@ -14,6 +14,7 @@
 #include "harness/config.h"
 #include "harness/trace.h"
 #include "init.h"
+#include "input.h"
 #include "loading.h"
 #include "loadsave.h"
 #include "mainloop.h"
@@ -760,7 +761,8 @@ void JumpTheStart(void) {
 // IDA: void __cdecl GoingToInterfaceFromRace()
 // FUNCTION: CARM95 0x004156c2
 void GoingToInterfaceFromRace(void) {
-
+    StopCarWheelFFB();
+    DisarmWheelButtons();
     gInterface_within_race_mode = 1;
     PlayFlicsFromDisk();
     SwitchToLoresMode();

@@ -194,6 +194,14 @@ void CheckKevKeys(void);
 
 void BrakeInstantly(void);
 
+extern int gWheel_steering_active;
+extern int gWheel_steering_raw;
+extern int gWheel_steering_input;
+// Axes that supplied the local car's current throttle/brake samples.
+extern unsigned int gWheel_pedal_axes;
+extern float gWheel_handbrake;
+extern float gWheel_clutch;
+
 void PollCarControls(tU32 pTime_difference);
 
 void PollCameraControls(tU32 pTime_difference);

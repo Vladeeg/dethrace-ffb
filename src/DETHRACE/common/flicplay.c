@@ -5,6 +5,7 @@
 #include "errors.h"
 #include "globvars.h"
 #include "graphics.h"
+#include "harness/hooks.h"
 #include "harness/trace.h"
 #include "input.h"
 #include "loading.h"
@@ -1550,21 +1551,28 @@ int PlayFlic(int pIndex, tU32 pSize, tS8* pData_ptr, br_pixelmap* pDest_pixelmap
         return -1;
     }
 
-    last_frame = 0;
+    frame_period = the_flic.frame_period;
+    last_frame = PDGetTotalTime() - frame_period;
     while ((!pInterruptable || !AnyKeyDown()) && !finished_playing) {
+        tU32 elapsed;
         new_time = PDGetTotalTime();
+        elapsed = new_time - last_frame;
         if (gSound_time != 0 && new_time >= gSound_time) {
             DRS3StartSound(gEffects_outlet, gSound_ID);
             gSound_time = 0;
         }
-        if (new_time - last_frame >= the_flic.frame_period) {
-            last_frame = new_time;
+        if (elapsed >= frame_period) {
+            // Keep the original animation cadence without accumulating swap or sleep jitter.
+            // Rejoin the clock after a stall without skipping the FLIC's delta frames.
+            last_frame = frame_period ? new_time - elapsed % frame_period : new_time;
             finished_playing = PlayNextFlicFrame(&the_flic);
             DoPerFrame();
             if (!gDark_mode) {
                 EnsurePaletteUp();
             }
             ServiceGame();
+        } else if (gHarness_platform.Sleep != NULL) {
+            gHarness_platform.Sleep(1);
         }
     }
     ServiceGame();

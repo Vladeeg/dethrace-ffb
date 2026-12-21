@@ -352,6 +352,7 @@ void ToggleReplay(void) {
 
     if (IsActionReplayAvailable()) {
         if (!gAction_replay_mode) {
+            StopCarWheelFFB();
             if (gMap_mode) {
                 ToggleMap();
             }

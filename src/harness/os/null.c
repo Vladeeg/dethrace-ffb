@@ -40,6 +40,10 @@ char* OS_GetPrefPath(char* app) {
     return NULL;
 }
 
+int OS_ReplaceFile(const char* source, const char* destination) {
+    return 0;
+}
+
 int OS_GetAdapterAddress(char* name, void* pSockaddr_in) {
     return 0;
 }

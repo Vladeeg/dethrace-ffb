@@ -123,6 +123,12 @@ void RememberSafePosition(tCar_spec* car, tU32 pTime);
 
 void ControlOurCar(tU32 pTime_difference);
 
+int CarUsesExplicitGears(void);
+int CarUsesDriveSelector(void);
+void PollCarShifts(unsigned int buttons, int enabled);
+void DisarmCarShifts(void);
+void ResetCarTransmission(void);
+
 void CalcEngineForce(tCar_spec* c, br_scalar dt);
 
 void PrepareCars(tU32 pFrame_start_time);
@@ -136,6 +142,9 @@ void ResetOldmat(void);
 void GetNonCars(void);
 
 void GetNetPos(tCar_spec* pCar);
+
+void StopCarWheelFFB(void);
+void UpdateCarWheelFFB(void);
 
 void ApplyPhysicsToCars(tU32 last_frame_time, tU32 pTime_difference);
 

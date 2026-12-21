@@ -14,7 +14,9 @@
 #include "globvrpb.h"
 #include "grafdata.h"
 #include "graphics.h"
+#include "harness/hooks.h"
 #include "harness/trace.h"
+#include "harness/transmission.h"
 #include "init.h"
 #include "input.h"
 #include "loadsave.h"
@@ -548,6 +550,12 @@ int gAllow_car_flying;
 
 // GLOBAL: CARM95 0x0051cf34
 int gEntering_message;
+int gWheel_steering_active;
+int gWheel_steering_raw = kWheelRawUnavailable;
+int gWheel_steering_input;
+unsigned int gWheel_pedal_axes;
+float gWheel_handbrake;
+float gWheel_clutch;
 
 // GLOBAL: CARM95 0x0051cf38
 tU32 gPalette_fade_time; // was gRecover_timer
@@ -1774,8 +1782,18 @@ void FlipUpCar(tCar_spec* car) {
     count = 0;
     if (car->driver == eDriver_local_human && gNet_mode == eNet_mode_none) {
         FadePaletteDown();
-        while (KeyIsDown(KEYMAP_REPAIR)) {
-            ;
+        for (;;) {
+            // Recovery blocks the race loop. Refresh both input sources here.
+            ResetPollKeys();
+            CyclePollKeys();
+            PollKeys();
+            PollWheelButtons();
+            if (!KeyIsDown(KEYMAP_REPAIR)) {
+                break;
+            }
+            if (gHarness_platform.Sleep != NULL) {
+                gHarness_platform.Sleep(1);
+            }
         }
     }
     car->doing_nothing_flag = 0;
@@ -1858,6 +1876,9 @@ void FlipUpCar(tCar_spec* car) {
     car->gear = 0;
     car->auto_special_volume = 0;
     if (car->driver == eDriver_local_human) {
+        if (CarUsesExplicitGears()) {
+            ResetCarTransmission();
+        }
         InitialiseExternalCamera();
         PositionExternalCamera(car, 100u);
     }
@@ -1941,6 +1962,61 @@ void BrakeInstantly(void) {
     BrVector3Set(&gProgram_state.current_car.v, 0.f, 0.f, 0.f);
 }
 
+static void PollWheelControls(tCar_controls* keys, tJoystick* joystick, int pedals_enabled) {
+    int values[eWheel_control_count];
+    unsigned int available;
+
+    if (gHarness_platform.GetWheelAxes == NULL) {
+        return;
+    }
+    available = gHarness_platform.GetWheelAxes(values, &gWheel_steering_raw);
+    if (available & (1u << eWheel_steering)) {
+        gWheel_steering_input = values[eWheel_steering];
+    }
+    if ((available & (1u << eWheel_steering)) && !gCar_flying
+        && !WheelButtonIsDown(46) && !WheelButtonIsDown(47)) {
+        int steering = gWheel_steering_input;
+        gWheel_steering_active = 1;
+        keys->left = 0;
+        keys->right = 0;
+        joystick->left = steering < 0 ? -steering : 0;
+        joystick->right = steering > 0 ? steering : 0;
+    }
+    if (pedals_enabled && WheelButtonIsDown(48)) {
+        keys->acc = 1;
+        joystick->acc = -1;
+    } else if (available & (1u << eWheel_throttle)) {
+        keys->acc = 0;
+        joystick->acc = pedals_enabled ? values[eWheel_throttle] : -1;
+        if (pedals_enabled) {
+            gWheel_pedal_axes |= 1u << eWheel_throttle;
+        }
+    }
+    if (pedals_enabled && WheelButtonIsDown(49)) {
+        keys->dec = 1;
+        joystick->dec = -1;
+    } else if (available & (1u << eWheel_brake)) {
+        keys->dec = 0;
+        joystick->dec = pedals_enabled ? values[eWheel_brake] : -1;
+        if (pedals_enabled) {
+            gWheel_pedal_axes |= 1u << eWheel_brake;
+        }
+    }
+    if (pedals_enabled && !gCar_flying) {
+        if (available & (1u << eWheel_handbrake)) {
+            if (gNet_mode == eNet_mode_none) {
+                gWheel_handbrake = Wheel_PedalFraction(values[eWheel_handbrake]);
+            } else if (values[eWheel_handbrake] >= 32768) {
+                // Multiplayer already sends the stock handbrake bit; no protocol change.
+                keys->brake = 1;
+            }
+        }
+        if (gNet_mode == eNet_mode_none && !CarUsesDriveSelector() && (available & (1u << eWheel_clutch))) {
+            gWheel_clutch = Wheel_PedalFraction(values[eWheel_clutch]);
+        }
+    }
+}
+
 // IDA: void __usercall PollCarControls(tU32 pTime_difference@<EAX>)
 // FUNCTION: CARM95 0x004a3d80
 void PollCarControls(tU32 pTime_difference) {
@@ -1955,6 +2031,12 @@ void PollCarControls(tU32 pTime_difference) {
 
     decay_steering = 1;
     decay_speed = 1;
+    gWheel_steering_active = 0;
+    gWheel_steering_raw = kWheelRawUnavailable;
+    gWheel_steering_input = 0;
+    gWheel_pedal_axes = 0;
+    gWheel_handbrake = 0.f;
+    gWheel_clutch = 0.f;
 
     memset(&keys, 0, sizeof(tCar_controls));
     joystick.left = -1;
@@ -1962,6 +2044,11 @@ void PollCarControls(tU32 pTime_difference) {
     joystick.acc = -1;
     joystick.dec = -1;
     c = &gProgram_state.current_car;
+    if (CarUsesExplicitGears()) {
+        unsigned int shifts = (KeyIsDown(KEYMAP_GEAR_UP) ? kShiftUp : 0) | (KeyIsDown(KEYMAP_GEAR_DOWN) ? kShiftDown : 0);
+        PollCarShifts(shifts, !gEntering_message && !gRace_finished && !gCar_flying && !gRecover_car
+            && !gFreeze_mechanics && !c->knackered && !c->disabled);
+    }
     if (gEntering_message) {
         c->keys = keys;
         c->joystick = joystick;
@@ -2006,7 +2093,8 @@ void PollCarControls(tU32 pTime_difference) {
         } else if (KeyIsDown(49) && !gRace_finished && !gProgram_state.current_car.knackered && !gWait_for_it) {
             keys.dec = 1;
         }
-        if (KeyIsDown(55) && c->gear >= 0) {
+        PollWheelControls(&keys, &joystick, !gRace_finished && !c->knackered && !gWait_for_it);
+        if (!CarUsesExplicitGears() && KeyIsDown(55) && c->gear >= 0) {
             keys.change_down = 1;
             c->just_changed_gear = 1;
             if (!keys.acc && joystick.acc <= 32000) {

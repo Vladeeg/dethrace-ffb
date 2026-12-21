@@ -328,6 +328,9 @@ typedef enum keymapcodes {
     KEYMAP_ARROW = 25,          // default R
     KEYMAP_INFO = 26,           // default I
     KEYMAP_REPLAYMODE = 57,     // default KP_ENTER
+    // New actions outside the original keyboard mapping file.
+    KEYMAP_GEAR_UP = 67,        // ] or bound controller button
+    KEYMAP_GEAR_DOWN = 68,      // [ or bound controller button
 } keymapcodes;
 
 enum {

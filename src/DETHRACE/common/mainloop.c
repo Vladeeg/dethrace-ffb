@@ -602,10 +602,12 @@ tRace_result MainGameLoop(void) {
     GetAverageGridPosition(&gCurrent_race);
     ForceRebuildActiveCarList();
     PrintMemoryDump(0, "ABOUT TO ENTER MAINLOOP");
+    DisarmWheelButtons();
 
     do {
         frame_start_time = GetTotalTime();
         CyclePollKeys();
+        PollWheelButtons();
         CheckSystemKeys(1);
         NetReceiveAndProcessMessages();
         if (gHost_abandon_game || gProgram_state.prog_status == eProg_idling) {
@@ -640,6 +642,7 @@ tRace_result MainGameLoop(void) {
             PipeCarPositions();
             NetSendMessageStacks();
             CheckRecoveryOfCars(gLast_tick_count - gRace_start + gFrame_period);
+            UpdateCarWheelFFB();
         } else {
             DoActionReplay(gFrame_period);
         }
@@ -701,6 +704,8 @@ tRace_result MainGameLoop(void) {
         }
         DoNetGameManagement();
         if (KeyIsDown(KEYMAP_ESCAPE) && !gEntering_message) {
+            DisarmWheelButtons();
+            StopCarWheelFFB();
             WaitForNoKeys();
             if (gAction_replay_mode) {
                 ToggleReplay();
@@ -739,6 +744,8 @@ tRace_result MainGameLoop(void) {
         && !MungeRaceFinished()
         && !gAbandon_game
         && !gHost_abandon_game);
+    DisarmWheelButtons();
+    StopCarWheelFFB();
     PrintMemoryDump(0, "JUST EXITED MAINLOOP");
     FadePaletteDown();
     ClearEntireScreen();

@@ -58,6 +58,9 @@ tU32* KevKeyService(void);
 int OldKeyIsDown(int pKey_index);
 
 int KeyIsDown(int pKey_index);
+void PollWheelButtons(void);
+void DisarmWheelButtons(void);
+int WheelButtonIsDown(int keymap);
 
 void WaitForNoKeys(void);
 

@@ -156,6 +156,20 @@ add_subdirectory(src/S3)
 add_subdirectory(src/smackw32)
 add_subdirectory(src/DETHRACE)
 
+if(DETHRACE_PLATFORM_SDL2)
+    add_executable(dethrace_axes EXCLUDE_FROM_ALL tools/dethrace_axes.c)
+    target_compile_definitions(dethrace_axes PRIVATE SDL_MAIN_HANDLED)
+    target_link_libraries(dethrace_axes PRIVATE SDL2::SDL2 compile_with_werror)
+
+    add_executable(wheel_mapping_test EXCLUDE_FROM_ALL src/harness/tests/wheel_mapping.c src/harness/wheel.c)
+    target_include_directories(wheel_mapping_test PRIVATE src/harness/include)
+    target_link_libraries(wheel_mapping_test PRIVATE compile_with_werror)
+endif()
+
+add_executable(transmission_test EXCLUDE_FROM_ALL src/harness/tests/transmission.c src/harness/transmission.c)
+target_include_directories(transmission_test PRIVATE src/harness/include)
+target_link_libraries(transmission_test PRIVATE compile_with_werror)
+
 if(DETHRACE_WERROR)
     if(MSVC)
         target_compile_options(compile_with_werror INTERFACE /WX)

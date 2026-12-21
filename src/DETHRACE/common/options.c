@@ -1,6 +1,7 @@
 #include "options.h"
 #include "brender.h"
 #include "brucetrk.h"
+#include "car.h"
 #include "controls.h"
 #include "depth.h"
 #include "displays.h"
@@ -9,9 +10,11 @@
 #include "errors.h"
 #include "flicplay.h"
 #include "globvars.h"
+#include "globvrpb.h"
 #include "grafdata.h"
 #include "graphics.h"
 #include "harness/config.h"
+#include "harness/hooks.h"
 #include "harness/trace.h"
 #include "input.h"
 #include "intrface.h"
@@ -846,6 +849,508 @@ void DoGraphicsOptions(void) {
     DisposeFont(12);
 }
 
+static int gWheel_menu_values[kWheelSettingsCount];
+static int gWheel_menu_save_failed;
+static tWheel_bindings gWheel_menu_bindings;
+static tWheel_button_binding gWheel_menu_buttons[kWheelButtonCount];
+static int gWheel_bindings_dirty;
+
+enum { kWheel_menu_axes = kWheelSettingsCount, kWheel_menu_buttons, kWheel_menu_save, kWheel_menu_cancel };
+
+static void DrawWheelSettings(int choice, int mode) {
+    int scale = gGraf_data_index == 0 ? 1 : 2;
+    int width = gBack_screen->width;
+    int i;
+    int y;
+    int axes[eWheel_control_count];
+    unsigned int available = gHarness_platform.GetWheelAxes(axes, NULL);
+    char value[80];
+    char auxiliary[80] = "";
+
+    BrPixelmapRectangleFill(gBack_screen, 0, 0, width, gBack_screen->height, 0);
+    TransDRPixelmapText(gBack_screen, 18 * scale, 12 * scale, &gFonts[kFont_GRNLIT], "Wheel settings", width);
+    for (i = 0; i <= kWheel_menu_save; ++i) {
+        tDR_font* font = &gFonts[i == choice ? kFont_GRNLIT : kFont_GRYLIT];
+        y = (26 + i * 9) * scale;
+        if (i == choice) {
+            TransDRPixelmapText(gBack_screen, 9 * scale, y, font, ">", width);
+        }
+        if (i == kWheel_menu_save) {
+            TransDRPixelmapText(gBack_screen, 18 * scale, y, font, "Save and return", width);
+        } else if (i == kWheel_menu_axes || i == kWheel_menu_buttons) {
+            TransDRPixelmapText(gBack_screen, 18 * scale, y, font, i == kWheel_menu_axes ? "Axis bindings..." : "Button bindings...", width);
+        } else {
+            const tWheel_setting* setting = &gWheel_settings[i];
+            snprintf(value, sizeof(value), "%s", setting->label);
+            TransDRPixelmapText(gBack_screen, 18 * scale, y, font, value, width);
+            if (setting->max == 1) {
+                strcpy(value, gWheel_menu_values[i] ? "On" : "Off");
+            } else if (strcmp(setting->ini_key, "FFBGainPercent") == 0) {
+                snprintf(value, sizeof(value), "%d%%", gWheel_menu_values[i]);
+            } else if (strcmp(setting->ini_key, "FFBInterpolationHz") == 0) {
+                snprintf(value, sizeof(value), "%d Hz", gWheel_menu_values[i]);
+            } else {
+                snprintf(value, sizeof(value), "%d", gWheel_menu_values[i]);
+            }
+            TransDRPixelmapText(gBack_screen, 205 * scale, y, font, value, width);
+        }
+    }
+    if (!harness_game_config.wheel_enabled) {
+        strcpy(value, "No active axes - open Axis bindings");
+    } else {
+        char readings[eWheel_control_count][12];
+        for (i = 0; i < eWheel_control_count; ++i) {
+            if (available & (1u << i)) {
+                int input = axes[i];
+                if (i != eWheel_steering && input < 0) {
+                    input = 0;
+                }
+                snprintf(readings[i], sizeof(readings[i]), "%d%%", input * 100 / 65535);
+            } else {
+                strcpy(readings[i], "--");
+            }
+        }
+        snprintf(value, sizeof(value), "Steer %s    Gas %s    Brake %s",
+            readings[eWheel_steering], readings[eWheel_throttle], readings[eWheel_brake]);
+        snprintf(auxiliary, sizeof(auxiliary), "Handbrake %s    Clutch %s", readings[eWheel_handbrake], readings[eWheel_clutch]);
+    }
+    TransDRPixelmapText(gBack_screen, 18 * scale, 153 * scale, &gFonts[kFont_GRYLIT], value, width);
+    TransDRPixelmapText(gBack_screen, 18 * scale, 165 * scale, &gFonts[kFont_GRYLIT], auxiliary, width);
+    TransDRPixelmapText(gBack_screen, 18 * scale, 182 * scale, &gFonts[kFont_GRYLIT],
+        gWheel_menu_save_failed ? "Could not save wheel-settings.ini" : "Arrows: edit    Enter: select    Esc: cancel", width);
+}
+
+static int ChangeWheelSetting(int choice, int direction) {
+    if (choice >= 0 && choice < kWheelSettingsCount) {
+        const tWheel_setting* setting = &gWheel_settings[choice];
+        int value = gWheel_menu_values[choice] + direction * setting->step;
+        if (value < setting->min) {
+            value = setting->min;
+        } else if (value > setting->max) {
+            value = setting->max;
+        }
+        if (value != gWheel_menu_values[choice]) {
+            gWheel_menu_values[choice] = value;
+            DRS3StartSound(gEffects_outlet, 3000);
+            gWheel_menu_save_failed = 0;
+        }
+    }
+    return 0;
+}
+
+static int WheelSettingLeft(int* choice, int* mode) {
+    return ChangeWheelSetting(*choice, -1);
+}
+
+static int WheelSettingRight(int* choice, int* mode) {
+    return ChangeWheelSetting(*choice, 1);
+}
+
+static int ConfirmWheelSettings(int* choice, int* mode) {
+    int previous_settings[kWheelSettingsCount];
+    if (*choice == kWheel_menu_axes || *choice == kWheel_menu_buttons) {
+        return 1;
+    }
+    if (*choice != kWheel_menu_save) {
+        return 0;
+    }
+    Harness_GetWheelSettings(previous_settings);
+    gWheel_menu_save_failed = !Harness_SaveWheelSettings(gWheel_menu_values, &gWheel_menu_bindings, gWheel_menu_buttons);
+    if (!gWheel_menu_save_failed && (gWheel_bindings_dirty || memcmp(previous_settings, gWheel_menu_values, sizeof(previous_settings)) != 0)) {
+        gHarness_platform.ReloadWheelInputs();
+    }
+    return !gWheel_menu_save_failed;
+}
+
+static void StartWheelSettings(void) {
+    DrawWheelSettings(0, 0);
+    PDScreenBufferSwap(0);
+    EnsurePaletteUp();
+}
+
+static int gWheel_capture_control;
+static tU32 gWheel_capture_start;
+static char* gWheel_capture_status;
+
+static const char* WheelBindingDevice(int control) {
+    const char* device = gWheel_menu_bindings.axes[control].device;
+    if (*device == '\0') {
+        device = gWheel_menu_bindings.axes[eWheel_steering].device;
+    }
+    return *device == '\0' ? "legacy:dfgt" : device;
+}
+
+static void FinishWheelCapture(char* message) {
+    gHarness_platform.EndWheelCapture();
+    gWheel_capture_control = -1;
+    gWheel_capture_status = message;
+}
+
+static void UpdateWheelCapture(void) {
+    tWheel_axis_capture capture;
+    int target = gWheel_capture_control;
+    int result;
+    int i;
+    if (target < 0) {
+        return;
+    }
+    if (PDGetTotalTime() - gWheel_capture_start >= 10000) {
+        FinishWheelCapture("No movement detected - try again");
+        return;
+    }
+    result = gHarness_platform.PollWheelAxisCapture(&capture);
+    if (result == -2) {
+        FinishWheelCapture("Device order changed - restart and try again");
+    } else if (result < 0) {
+        FinishWheelCapture("Capture interrupted - try again");
+    } else if (result > 0) {
+        if (target == eWheel_steering && (capture.rest < -24576 || capture.rest > 24576)) {
+            FinishWheelCapture("Center the wheel before starting capture");
+            return;
+        }
+        for (i = 0; i < eWheel_control_count; ++i) {
+            const char* device = WheelBindingDevice(i);
+            if (i != target && gWheel_menu_bindings.axes[i].axis == capture.axis
+                && (strcmp(device, capture.device) == 0
+                    || (strcmp(device, "legacy:dfgt") == 0 && strstr(capture.device, "Driving Force GT") != NULL))) {
+                FinishWheelCapture("Axis already assigned - clear the old bind first");
+                return;
+            }
+        }
+        if (target == eWheel_steering) {
+            // Editing the steering device must not silently move a pedal that inherited its device.
+            for (i = eWheel_throttle; i < eWheel_control_count; ++i) {
+                tWheel_axis_config* pedal = &gWheel_menu_bindings.axes[i];
+                if (pedal->axis >= 0 && pedal->device[0] == '\0') {
+                    snprintf(pedal->device, sizeof(pedal->device), "%s", WheelBindingDevice(i));
+                    gWheel_menu_bindings.overrides |= 1u << i;
+                }
+            }
+        }
+        Wheel_AssignCapturedAxis(&gWheel_menu_bindings, (tWheel_control)target, &capture);
+        gWheel_bindings_dirty = 1;
+        FinishWheelCapture("Axis assigned - save on the Wheel Settings page");
+    }
+}
+
+static void DrawSteeringCenter(int scale, int width) {
+    const tWheel_axis_config* pending = &gWheel_menu_bindings.axes[eWheel_steering];
+    const tWheel_axis_config* applied = &harness_game_config.wheel_axes[eWheel_steering];
+    int values[eWheel_control_count];
+    int raw;
+    char text[80];
+
+    if (pending->axis != applied->axis || strcmp(pending->device, applied->device) != 0) {
+        strcpy(text, "Save the new steering axis to preview it");
+    } else if (!(gHarness_platform.GetWheelAxes(values, &raw) & (1u << eWheel_steering))) {
+        strcpy(text, "Steering axis not available");
+    } else {
+        if (PDKeyDown(KEY_HOME)) {
+            gWheel_capture_status = Wheel_SetSteeringCenter(&gWheel_menu_bindings, raw)
+                ? "Center set - save on the Wheel Settings page" : "Move the wheel closer to center first";
+        }
+        snprintf(text, sizeof(text), "Raw %d   Center %d   Home: set center", raw, gWheel_menu_bindings.steering_center);
+    }
+    TransDRPixelmapText(gBack_screen, 18 * scale, 140 * scale, &gFonts[kFont_GRYLIT], text, width);
+}
+
+static void DrawWheelAxisBindings(int choice, int mode) {
+    static char* labels[eWheel_control_count] = { "Steering", "Throttle", "Brake", "Handbrake", "Clutch" };
+    int scale = gGraf_data_index == 0 ? 1 : 2;
+    int width = gBack_screen->width;
+    int i;
+    char detail[80];
+
+    UpdateWheelCapture();
+    if (gWheel_capture_control < 0 && choice < eWheel_control_count && PDKeyDown(KEY_DELETE)) {
+        if (gWheel_menu_bindings.axes[choice].axis >= 0) {
+            gWheel_menu_bindings.axes[choice].axis = -1;
+            gWheel_menu_bindings.overrides |= 1u << choice;
+            gWheel_bindings_dirty = 1;
+            gWheel_capture_status = "Binding cleared - keyboard will be used";
+        }
+    }
+    BrPixelmapRectangleFill(gBack_screen, 0, 0, width, gBack_screen->height, 0);
+    TransDRPixelmapText(gBack_screen, 18 * scale, 12 * scale, &gFonts[kFont_GRNLIT], "Axis bindings", width);
+    for (i = 0; i <= eWheel_control_count; ++i) {
+        tDR_font* font = &gFonts[i == choice ? kFont_GRNLIT : kFont_GRYLIT];
+        int y = (27 + i * 20) * scale;
+        if (i == choice) {
+            TransDRPixelmapText(gBack_screen, 9 * scale, y, font, ">", width);
+        }
+        if (i == eWheel_control_count) {
+            TransDRPixelmapText(gBack_screen, 18 * scale, y, font, "Back to wheel settings", width);
+        } else {
+            const tWheel_axis_config* axis = &gWheel_menu_bindings.axes[i];
+            const char* device = WheelBindingDevice(i);
+            TransDRPixelmapText(gBack_screen, 18 * scale, y, font, labels[i], width);
+            if (axis->axis < 0) {
+                strcpy(detail, "Keyboard (no axis)");
+            } else {
+                snprintf(detail, sizeof(detail), "%.33s / %d%s", strcmp(device, "legacy:dfgt") == 0 ? "Driving Force GT" : device,
+                    axis->axis, axis->invert ? " INV" : "");
+            }
+            TransDRPixelmapText(gBack_screen, 27 * scale, y + 10 * scale, &gFonts[kFont_GRYLIT], detail, width);
+        }
+    }
+    if (gWheel_capture_control >= 0) {
+        char* prompt = "Press the selected pedal";
+        if (gWheel_capture_control == eWheel_steering) {
+            prompt = "Turn the wheel RIGHT";
+        } else if (gWheel_capture_control == eWheel_handbrake) {
+            prompt = "Pull the handbrake";
+        }
+        TransDRPixelmapText(gBack_screen, 18 * scale, 151 * scale, &gFonts[kFont_GRNLIT], prompt, width);
+        TransDRPixelmapText(gBack_screen, 18 * scale, 165 * scale, &gFonts[kFont_GRYLIT], "Esc: stop capture", width);
+    } else {
+        if (choice == eWheel_steering) {
+            DrawSteeringCenter(scale, width);
+            TransDRPixelmapText(gBack_screen, 18 * scale, 156 * scale, &gFonts[kFont_GRNLIT], gWheel_capture_status, width);
+        } else {
+            TransDRPixelmapText(gBack_screen, 18 * scale, 144 * scale, &gFonts[kFont_GRNLIT], gWheel_capture_status, width);
+            TransDRPixelmapText(gBack_screen, 18 * scale, 157 * scale, &gFonts[kFont_GRYLIT], "Release pedals and handbrake before capture", width);
+        }
+        TransDRPixelmapText(gBack_screen, 18 * scale, 170 * scale, &gFonts[kFont_GRYLIT], "Enter: bind   Left/Right: invert   Del: clear", width);
+        TransDRPixelmapText(gBack_screen, 18 * scale, 183 * scale, &gFonts[kFont_GRYLIT], "Esc: back", width);
+    }
+}
+
+static int AxisBindingUp(int* choice, int* mode) {
+    if (gWheel_capture_control < 0) {
+        *choice = *choice == 0 ? eWheel_control_count : *choice - 1;
+    }
+    return 0;
+}
+
+static int AxisBindingDown(int* choice, int* mode) {
+    if (gWheel_capture_control < 0) {
+        *choice = *choice == eWheel_control_count ? 0 : *choice + 1;
+    }
+    return 0;
+}
+
+static int InvertAxisBinding(int* choice, int* mode) {
+    if (gWheel_capture_control < 0 && *choice < eWheel_control_count) {
+        tWheel_axis_config* axis = &gWheel_menu_bindings.axes[*choice];
+        if (axis->axis >= 0) {
+            axis->invert = !axis->invert;
+            gWheel_menu_bindings.overrides |= 1u << *choice;
+            gWheel_bindings_dirty = 1;
+            gWheel_capture_status = "Direction changed";
+        }
+    }
+    return 0;
+}
+
+static int ConfirmAxisBinding(int* choice, int* mode) {
+    if (gWheel_capture_control >= 0) {
+        return 0;
+    }
+    if (*choice == eWheel_control_count) {
+        return 1;
+    }
+    if (gHarness_platform.BeginWheelAxisCapture()) {
+        gWheel_capture_control = *choice;
+        gWheel_capture_start = PDGetTotalTime();
+    } else {
+        gWheel_capture_status = "No joystick axes available - connect a device";
+    }
+    return 0;
+}
+
+static int EscapeAxisBinding(int* choice, int* mode) {
+    if (gWheel_capture_control >= 0) {
+        FinishWheelCapture("Capture cancelled");
+        return 0;
+    }
+    return 1;
+}
+
+static void DoWheelAxisBindings(void) {
+    tInterface_spec spec;
+    memset(&spec, 0, sizeof(spec));
+    spec.move_up_proc[0] = AxisBindingUp;
+    spec.move_down_proc[0] = AxisBindingDown;
+    spec.move_left_proc[0] = InvertAxisBinding;
+    spec.move_right_proc[0] = InvertAxisBinding;
+    spec.go_ahead_proc[0] = ConfirmAxisBinding;
+    spec.escape_proc[0] = EscapeAxisBinding;
+    spec.escape_code = -1;
+    spec.draw_proc = DrawWheelAxisBindings;
+    spec.dont_save_or_load = 1;
+    gWheel_capture_control = -1;
+    gWheel_capture_status = "";
+    DoInterfaceScreen(&spec, 0, 0);
+    gHarness_platform.EndWheelCapture();
+}
+
+static void UpdateWheelButtonCapture(void) {
+    tWheel_button_binding capture;
+    int target = gWheel_capture_control;
+    int result;
+    int i;
+    if (target < 0) {
+        return;
+    }
+    if (PDGetTotalTime() - gWheel_capture_start >= 10000) {
+        FinishWheelCapture("No button pressed - try again");
+        return;
+    }
+    result = gHarness_platform.PollWheelButtonCapture(&capture);
+    if (result == -2) {
+        FinishWheelCapture("Device order changed - restart and try again");
+    } else if (result < 0) {
+        FinishWheelCapture("Capture interrupted - try again");
+    } else if (result > 0) {
+        for (i = 0; i < kWheelButtonCount; ++i) {
+            const tWheel_button_binding* binding = &gWheel_menu_buttons[i];
+            if (i != target && binding->index == capture.index && binding->hat_mask == capture.hat_mask
+                && strcmp(binding->device, capture.device) == 0) {
+                FinishWheelCapture("Already assigned - clear the old bind first");
+                return;
+            }
+        }
+        gWheel_menu_buttons[target] = capture;
+        gWheel_bindings_dirty = 1;
+        FinishWheelCapture("Button assigned - save on the Wheel Settings page");
+    }
+}
+
+static void DrawWheelButtonBindings(int choice, int mode) {
+    static const char* const hat_names[9] = { "", "Up", "Right", "", "Down", "", "", "", "Left" };
+    enum { visible = 7 };
+    int scale = gGraf_data_index == 0 ? 1 : 2;
+    int width = gBack_screen->width;
+    int first = (choice / visible) * visible;
+    int i;
+    char detail[80];
+
+    UpdateWheelButtonCapture();
+    if (gWheel_capture_control < 0 && PDKeyDown(KEY_DELETE) && gWheel_menu_buttons[choice].index >= 0) {
+        gWheel_menu_buttons[choice].index = -1;
+        gWheel_bindings_dirty = 1;
+        gWheel_capture_status = "Binding cleared";
+    }
+    BrPixelmapRectangleFill(gBack_screen, 0, 0, width, gBack_screen->height, 0);
+    snprintf(detail, sizeof(detail), "Button bindings    %d / %d", first / visible + 1, (kWheelButtonCount + visible - 1) / visible);
+    TransDRPixelmapText(gBack_screen, 18 * scale, 10 * scale, &gFonts[kFont_GRNLIT], detail, width);
+    for (i = first; i < first + visible && i < kWheelButtonCount; ++i) {
+        tDR_font* font = &gFonts[i == choice ? kFont_GRNLIT : kFont_GRYLIT];
+        const tWheel_button_binding* binding = &gWheel_menu_buttons[i];
+        int y = (24 + (i - first) * 17) * scale;
+        if (i == choice) {
+            TransDRPixelmapText(gBack_screen, 9 * scale, y, font, ">", width);
+        }
+        snprintf(detail, sizeof(detail), "%s", gWheel_button_actions[i].label);
+        TransDRPixelmapText(gBack_screen, 18 * scale, y, font, detail, width);
+        if (binding->index < 0) {
+            strcpy(detail, "Not assigned");
+        } else if (binding->hat_mask != 0) {
+            snprintf(detail, sizeof(detail), "%.28s / POV %d %s", binding->device, binding->index, hat_names[binding->hat_mask]);
+        } else {
+            snprintf(detail, sizeof(detail), "%.32s / Button %d", binding->device, binding->index);
+        }
+        TransDRPixelmapText(gBack_screen, 27 * scale, y + 8 * scale, &gFonts[kFont_GRYLIT], detail, width);
+    }
+    if (gWheel_capture_control >= 0) {
+        TransDRPixelmapText(gBack_screen, 18 * scale, 153 * scale, &gFonts[kFont_GRNLIT], "Press a button or move the D-pad", width);
+        TransDRPixelmapText(gBack_screen, 18 * scale, 168 * scale, &gFonts[kFont_GRYLIT], "Esc: stop capture", width);
+    } else {
+        TransDRPixelmapText(gBack_screen, 18 * scale, 148 * scale, &gFonts[kFont_GRNLIT], gWheel_capture_status, width);
+        TransDRPixelmapText(gBack_screen, 18 * scale, 165 * scale, &gFonts[kFont_GRYLIT], "Enter: bind    Del: clear    Esc: back", width);
+        TransDRPixelmapText(gBack_screen, 18 * scale, 179 * scale, &gFonts[kFont_GRYLIT], "Up/Down: select    Left/Right: skip 7", width);
+    }
+}
+
+static int MoveWheelButtonChoice(int* choice, int delta) {
+    if (gWheel_capture_control < 0) {
+        *choice = (*choice + delta + kWheelButtonCount) % kWheelButtonCount;
+    }
+    return 0;
+}
+
+static int WheelButtonUp(int* choice, int* mode) {
+    return MoveWheelButtonChoice(choice, -1);
+}
+
+static int WheelButtonDown(int* choice, int* mode) {
+    return MoveWheelButtonChoice(choice, 1);
+}
+
+static int WheelButtonLeft(int* choice, int* mode) {
+    return MoveWheelButtonChoice(choice, -7);
+}
+
+static int WheelButtonRight(int* choice, int* mode) {
+    return MoveWheelButtonChoice(choice, 7);
+}
+
+static int ConfirmWheelButton(int* choice, int* mode) {
+    if (gWheel_capture_control < 0) {
+        if (gHarness_platform.BeginWheelButtonCapture()) {
+            gWheel_capture_control = *choice;
+            gWheel_capture_start = PDGetTotalTime();
+        } else {
+            gWheel_capture_status = "No joystick buttons available";
+        }
+    }
+    return 0;
+}
+
+static void DoWheelButtonBindings(void) {
+    tInterface_spec spec;
+    memset(&spec, 0, sizeof(spec));
+    spec.move_up_proc[0] = WheelButtonUp;
+    spec.move_down_proc[0] = WheelButtonDown;
+    spec.move_left_proc[0] = WheelButtonLeft;
+    spec.move_right_proc[0] = WheelButtonRight;
+    spec.go_ahead_proc[0] = ConfirmWheelButton;
+    spec.escape_proc[0] = EscapeAxisBinding;
+    spec.escape_code = -1;
+    spec.draw_proc = DrawWheelButtonBindings;
+    spec.dont_save_or_load = 1;
+    gWheel_capture_control = -1;
+    gWheel_capture_status = "";
+    DoInterfaceScreen(&spec, 0, 0);
+    gHarness_platform.EndWheelCapture();
+}
+
+static void DoWheelSettings(void) {
+    tInterface_spec spec;
+    int choice = 0;
+    int result;
+    memset(&spec, 0, sizeof(spec));
+    spec.move_left_proc[0] = WheelSettingLeft;
+    spec.move_right_proc[0] = WheelSettingRight;
+    spec.move_up_delta[0] = -1;
+    spec.move_down_delta[0] = 1;
+    spec.move_up_max[0] = kWheel_menu_save;
+    spec.move_down_max[0] = kWheel_menu_save;
+    spec.go_ahead_allowed[0] = 1;
+    spec.go_ahead_proc[0] = ConfirmWheelSettings;
+    spec.escape_allowed[0] = 1;
+    spec.escape_code = kWheel_menu_cancel;
+    spec.draw_proc = DrawWheelSettings;
+    spec.start_proc2 = StartWheelSettings;
+    spec.dont_save_or_load = 1;
+    Harness_GetWheelSettings(gWheel_menu_values);
+    Harness_GetWheelBindings(&gWheel_menu_bindings);
+    memcpy(gWheel_menu_buttons, harness_game_config.wheel_buttons, sizeof(gWheel_menu_buttons));
+    gWheel_bindings_dirty = 0;
+    gWheel_menu_save_failed = 0;
+    for (;;) {
+        result = DoInterfaceScreen(&spec, 0, choice);
+        if (result == kWheel_menu_axes) {
+            DoWheelAxisBindings();
+        } else if (result == kWheel_menu_buttons) {
+            DoWheelButtonBindings();
+        } else {
+            break;
+        }
+        choice = result;
+    }
+}
+
 // IDA: void __cdecl CalibrateJoysticks()
 // FUNCTION: CARM95 0x0049bf81
 void CalibrateJoysticks(void) {
@@ -870,7 +1375,11 @@ void CalibrateJoysticks(void) {
 
     NOT_IMPLEMENTED();
 #else
-    NetFullScreenMessage(kMiscString_USE_SYSTEM_CONTROL_PANEL_FOR_JOYSTICKS, 0);
+    if (gHarness_platform.GetWheelAxes != NULL) {
+        DoWheelSettings();
+    } else {
+        NetFullScreenMessage(kMiscString_USE_SYSTEM_CONTROL_PANEL_FOR_JOYSTICKS, 0);
+    }
 #endif
 }
 
@@ -1514,36 +2023,152 @@ void DrawDisabledOptions(void) {
     }
 }
 
+enum { kCar_menu_traction, kCar_menu_transmission, kCar_menu_save };
+static int car_menu_traction;
+static tTransmission_mode car_menu_transmission;
+static int car_menu_save_failed;
+
+static void DrawCarSettings(int choice, int mode) {
+    static char* names[] = { "Arcade auto", "Realistic auto", "Sequential manual" };
+    static char* descriptions[] = { "Original automatic forward and reverse", "R - N - D; D shifts automatically", "R - N - 1 - 2 ... ; clutch optional" };
+    int scale = gGraf_data_index == 0 ? 1 : 2;
+    int width = gBack_screen->width;
+    int height = gBack_screen->height;
+    tDR_font* dim = &gFonts[kFont_GRYLIT];
+    tDR_font* title = &gFonts[kFont_GRNLIT];
+
+    BrPixelmapRectangleFill(gBack_screen, 0, 0, width, height, 0);
+    TransDRPixelmapText(gBack_screen, 18 * scale, 12 * scale, title, "Car settings", width);
+    for (int i = 0; i <= kCar_menu_save; ++i) {
+        tDR_font* font = i == choice ? title : dim;
+        int y = (36 + i * 19) * scale;
+        if (i == choice) {
+            TransDRPixelmapText(gBack_screen, 9 * scale, y, font, ">", width);
+        }
+        if (i == kCar_menu_traction) {
+            TransDRPixelmapText(gBack_screen, 18 * scale, y, font, "Traction control", width);
+            TransDRPixelmapText(gBack_screen, 152 * scale, y, font, car_menu_traction ? "On" : "Off", width);
+        } else if (i == kCar_menu_transmission) {
+            TransDRPixelmapText(gBack_screen, 18 * scale, y, font, "Transmission", width);
+            TransDRPixelmapText(gBack_screen, 152 * scale, y, font, names[car_menu_transmission], width);
+        } else {
+            TransDRPixelmapText(gBack_screen, 18 * scale, y, font, "Save and return", width);
+        }
+    }
+    TransDRPixelmapText(gBack_screen, 18 * scale, 112 * scale, dim, descriptions[car_menu_transmission], width);
+    TransDRPixelmapText(gBack_screen, 18 * scale, 127 * scale, dim, "Left / right bracket: shift down / up", width);
+    TransDRPixelmapText(gBack_screen, 18 * scale, 141 * scale, dim, "Wheel: Controls > Joystick > Button bindings", width);
+    TransDRPixelmapText(gBack_screen, 18 * scale, 155 * scale, dim, "Single-player only", width);
+    TransDRPixelmapText(gBack_screen, 18 * scale, 182 * scale, dim,
+        car_menu_save_failed ? "Could not save car-settings.ini" : "Arrows: edit    Enter: select    Esc: cancel", width);
+}
+
+static int ChangeCarSetting(int choice, int direction) {
+    if (choice == kCar_menu_traction) {
+        car_menu_traction = !car_menu_traction;
+    } else if (choice == kCar_menu_transmission) {
+        car_menu_transmission = (car_menu_transmission + direction + eTransmission_count) % eTransmission_count;
+    } else {
+        return 0;
+    }
+    car_menu_save_failed = 0;
+    DRS3StartSound(gEffects_outlet, 3000);
+    return 0;
+}
+
+static int CarSettingLeft(int* choice, int* mode) {
+    return ChangeCarSetting(*choice, -1);
+}
+
+static int CarSettingRight(int* choice, int* mode) {
+    return ChangeCarSetting(*choice, 1);
+}
+
+static int ConfirmCarSettings(int* choice, int* mode) {
+    int change_mode = car_menu_transmission != harness_game_config.transmission_mode;
+    if (*choice != kCar_menu_save) {
+        return ChangeCarSetting(*choice, 1);
+    }
+    car_menu_save_failed = !Harness_SaveCarSettings(car_menu_traction, car_menu_transmission);
+    if (!car_menu_save_failed && change_mode && gNet_mode == eNet_mode_none) {
+        ResetCarTransmission();
+    }
+    return !car_menu_save_failed;
+}
+
+static void StartCarSettings(void) {
+    DrawCarSettings(0, 0);
+    PDScreenBufferSwap(0);
+    EnsurePaletteUp();
+}
+
+static void DoCarSettings(void) {
+    tInterface_spec spec = { 0 };
+    spec.move_left_proc[0] = CarSettingLeft;
+    spec.move_right_proc[0] = CarSettingRight;
+    spec.move_up_delta[0] = -1;
+    spec.move_down_delta[0] = 1;
+    spec.move_up_max[0] = kCar_menu_save;
+    spec.move_down_max[0] = kCar_menu_save;
+    spec.go_ahead_allowed[0] = 1;
+    spec.go_ahead_proc[0] = ConfirmCarSettings;
+    spec.escape_allowed[0] = 1;
+    spec.escape_code = -1;
+    spec.draw_proc = DrawCarSettings;
+    spec.start_proc2 = StartCarSettings;
+    spec.dont_save_or_load = 1;
+    car_menu_traction = harness_game_config.traction_control;
+    car_menu_transmission = harness_game_config.transmission_mode;
+    car_menu_save_failed = 0;
+    DoInterfaceScreen(&spec, 0, 0);
+}
+
+enum { kOptions_car = 3, kOptions_cancel };
+
+static void DrawCarOptionsButton(int choice, int mode) {
+    int scale = gGraf_data_index == 0 ? 1 : 2;
+    int y = gGraf_data_index == 0 ? 156 : 374;
+    tDR_font* font = &gFonts[choice == kOptions_car ? kFont_GRNLIT : kFont_GRYLIT];
+    char label[] = "Car settings";
+    BrPixelmapRectangleFill(gBack_screen, 144 * scale, y, 128 * scale, (gGraf_data_index == 0 ? 17 : 42), 0);
+    TransDRPixelmapText(gBack_screen, 208 * scale - DRTextWidth(font, label) / 2,
+        y + (gGraf_data_index == 0 ? 5 : 12), font, label, gBack_screen->width);
+}
+
 // IDA: void __cdecl DoOptions()
 // FUNCTION: CARM95 0x0049b705
 void DoOptions(void) {
     // GLOBAL: CARM95 0x0051a968
-    static tFlicette flicker_on[4] = {
+    static tFlicette flicker_on[5] = {
         { 43, { 57, 114 }, { 41, 98 } },
         { 43, { 57, 114 }, { 78, 187 } },
         { 43, { 57, 114 }, { 114, 274 } },
+        { -1, { 0, 0 }, { 0, 0 } },
         { 43, { 57, 114 }, { 154, 370 } }
     };
     // GLOBAL: CARM95 0x0051a9b8
-    static tFlicette flicker_off[4] = {
+    static tFlicette flicker_off[5] = {
         { 42, { 57, 114 }, { 41, 98 } },
         { 42, { 57, 114 }, { 78, 187 } },
         { 42, { 57, 114 }, { 114, 274 } },
+        { -1, { 0, 0 }, { 0, 0 } },
         { 42, { 57, 114 }, { 154, 370 } },
     };
     // GLOBAL: CARM95 0x0051aa08
-    static tFlicette push[4] = {
+    static tFlicette push[5] = {
         { 144, { 57, 114 }, { 41, 98 } },
         { 146, { 57, 114 }, { 78, 187 } },
         { 145, { 57, 114 }, { 114, 274 } },
+        { -1, { 0, 0 }, { 0, 0 } },
         { 45, { 57, 114 }, { 154, 370 } },
     };
     // GLOBAL: CARM95 0x0051aa58
-    static tMouse_area mouse_areas[4] = {
+    static tMouse_area mouse_areas[5] = {
         { { 57, 114 }, { 41, 98 }, { 123, 246 }, { 62, 149 }, 0, 0, 0, NULL },
         { { 57, 114 }, { 78, 187 }, { 123, 246 }, { 99, 238 }, 1, 0, 0, NULL },
         { { 57, 114 }, { 114, 274 }, { 123, 246 }, { 135, 324 }, 2, 0, 0, NULL },
-        { { 57, 114 }, { 154, 370 }, { 123, 246 }, { 175, 420 }, 3, 0, 0, NULL },
+        { { 140, 280 }, { 154, 370 }, { 275, 550 }, { 175, 420 }, kOptions_car, 0, 0, NULL },
+        { { 57, 114 }, { 154, 370 }, { 123, 246 }, { 175, 420 }, kOptions_cancel, 0, 0, NULL },
     };
     // GLOBAL: CARM95 0x0051ab18
     static tInterface_spec interface_spec = {
@@ -1567,19 +2192,19 @@ void DoOptions(void) {
         { -1, 0 },
         { -1, 0 },
         { 0, 0 },
-        { 3, 0 },
+        { kOptions_cancel, 0 },
         { NULL, NULL },
         { -1, 0 },
         { 1, 0 },
         { 0, 0 },
-        { 3, 0 },
+        { kOptions_cancel, 0 },
         { NULL, NULL },
         { 1, 1 },
         { NULL, NULL },
         { 1, 1 },
         { NULL, NULL },
         NULL,
-        NULL,
+        DrawCarOptionsButton,
         0,
         NULL,
         DrawDisabledOptions,
@@ -1587,7 +2212,7 @@ void DoOptions(void) {
         0,
         { 0, 0 },
         NULL,
-        3,
+        kOptions_cancel,
         1,
         COUNT_OF(flicker_on),
         flicker_on,
@@ -1601,20 +2226,26 @@ void DoOptions(void) {
     int result;
 
     PrintMemoryDump(0, "BEFORE ENTERING OPTIONS");
+    LoadFont(kFont_GRNLIT);
+    LoadFont(kFont_GRYLIT);
     PreloadBunchOfFlics(1);
     result = DoInterfaceScreen(&interface_spec, 0, gProgram_state.track_spec.the_actor ? 2 : 1);
-    if (result < 3) {
-        switch (result) {
-        case 0:
-            DoSoundOptions();
-            break;
-        case 1:
-            DoGraphicsOptions();
-            break;
-        case 2:
-            DoControlOptions();
-            break;
-        }
+    switch (result) {
+    case 0:
+        DoSoundOptions();
+        break;
+    case 1:
+        DoGraphicsOptions();
+        break;
+    case 2:
+        DoControlOptions();
+        break;
+    case kOptions_car:
+        DoCarSettings();
+        break;
+    default:
+        // Cancel or Escape has no submenu to dispatch.
+        break;
     }
     UnlockBunchOfFlics(1);
     PrintMemoryDump(0, "AFTER ENTERING OPTIONS");
