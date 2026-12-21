@@ -97,14 +97,15 @@ If `FFBGainPercent` is absent, old settings migrate by multiplying
 not the old output cap or its attenuation of the damper. The menu saves only
 `FFBGainPercent`. The old `FFBLinear` toggle is ignored.
 
-**FFB interpolation** (`FFBInterpolationHz`) is selectable at 25, 50, 75 or
-100 Hz. The default 25 Hz passes the road samples through without interpolation
-and retains the original device update cadence. The higher settings use an
-SDL2 timer independent of render FPS to ramp linearly toward each new road
-sample over one physics step (normally 40 ms). This reduces force steps at the
-cost of some response lag; it does not change the game physics or generate new
-tyre-force samples. Damping and soft lock are not interpolated and still use
-live steering samples. These are nominal timer rates, not guaranteed rates
+**FFB interpolation** (`FFBInterpolationHz`) is selectable from 25 to 250 Hz
+in steps of 25 Hz. The default 25 Hz passes road samples through directly and
+retains the original device update cadence. Above 25 Hz, an SDL2 timer independent
+of render FPS ramps the road output toward each new sample over one physics step
+(normally 40 ms, with a 20 ms halfway point). This adds lag compared with direct
+output. Raising an interpolated rate does not extend the ramp: going from 100 to
+250 Hz reduces the command interval from 10 to 4 ms, without generating new tyre
+samples or changing physics. Damping and soft lock are not interpolated and still
+use live steering samples. These are nominal timer rates, not guaranteed rates
 for USB transfers or the wheelbase motor.
 
 `FFBMeter` (default `1`) displays an **F** bar above A/P/O during live driving.

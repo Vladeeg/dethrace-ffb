@@ -72,7 +72,7 @@ void Wheel_AddColumnContact(tWheel_column_moments* moments, float fx, float fy, 
 float Wheel_ColumnSignal(const tWheel_column_moments* moments, float reference_load, float speed);
 float Wheel_LimitRoadTorque(float torque, int gain_percent, int* clipped);
 
-enum { kWheelFFBBaseHz = 25, kWheelFFBMaxHz = 100 };
+enum { kWheelFFBBaseHz = 25, kWheelFFBMaxHz = 250 };
 typedef struct tWheel_ffb_ramp {
     float from;
     float target;

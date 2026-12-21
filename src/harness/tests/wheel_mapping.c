@@ -114,6 +114,18 @@ int main(void) {
         Check((int)(Wheel_FFBRampValue(&ramp, start + 30) * 1000.f), 250, 0, "early target replacement is continuous");
         Check((int)(Wheel_FFBRampValue(&ramp, start + 70) * 1000.f), -1000, 0, "reach new endpoint");
     }
+    {
+        tWheel_ffb_ramp ramp = { 0 };
+        unsigned int fraction = 0;
+        unsigned int elapsed = 0;
+        Wheel_FFBRampTo(&ramp, 1.f, 0, 40);
+        for (int tick = 1; tick <= 10; ++tick) {
+            elapsed += Wheel_FFBIntervalMs(250, &fraction);
+            Check(elapsed, tick * 4, 0, "250 Hz uses 4 ms intervals");
+            Check((int)(Wheel_FFBRampValue(&ramp, elapsed) * 1000.f), tick * 100, 1,
+                "250 Hz subdivides the same physics-length ramp");
+        }
+    }
     for (unsigned int rate = kWheelFFBBaseHz; rate <= kWheelFFBMaxHz; rate += kWheelFFBBaseHz) {
         unsigned int fraction = 0;
         unsigned int elapsed = 0;
